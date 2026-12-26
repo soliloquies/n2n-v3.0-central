@@ -15,6 +15,7 @@
 - OpenSSL 3 candidate mutual authentication with TLS 1.3 / restricted DTLS 1.2, P-384 per-Edge and server identity, pinned X.509 grant, no early data/resumption, and credential encode/decode. See docs/central-crypto.md.
 - POSIX keygen executable (development only); private files 0600, no overwrite, private-file access checks. Windows ACL key generation fails closed pending implementation.
 - Session admission, duplicate-session refusal, guard dispatch, generation-bound queue target validation, candidate reload preserving unchanged authorizations and revoking changed sessions. No live transport loop yet.
+- Independent bounded Central wire framing, TCP fragmented/coalesced message parser, exact datagram decoder and trusted-session-derived fixed IP/MAC/subnet/community assignment. Actual socket state machine not implemented.
 - Six-architecture crypto component workflow added; Windows DTLS socket test and ACL keygen not implemented.
 
 ## Tests / limitations
@@ -23,6 +24,7 @@
 - CMake local test: NOT TESTED (CMake not installed).
 - Previous foundation workflow 51875879734: Linux AMD64/i686/ARM64/ARMv7 and Windows x64 jobs PASS, ASan/UBSan PASS; macOS ARM64 cancelled (NOT TESTED).
 - Local Linux AMD64 OpenSSL 3.5.10: TLS 1.3 BIO-pair and DTLS 1.2 real loopback UDP authenticated payload, wrong client/server, disabled grants, two-session duplicate rejection, invalidation on reload, source guard, keygen permissions/symlink/no-overwrite tests PASS. Crypto/session ASan+UBSan PASS with local leak detection disabled (ptrace restriction).
+- Local wire framing / server assignment unit tests PASS, including malformed/truncated messages and stream splitting/coalescing, ASan/UBSan PASS (local leak detection off). Authenticated session test additionally rejects assignment to non-admitted/revoked channel.
 - New crypto CI: pending. Windows DTLS runtime and POSIX keygen on macOS NOT TESTED.
 - Other acceptance checks A–F: NOT TESTED. Unit checks do not establish live-session or real-network security.
 - Security-critical integration, full baseline audit, complete runtime isolation, and Edge, Supernode and ctl executable entrypoints remain unimplemented; keygen is POSIX prototype only.

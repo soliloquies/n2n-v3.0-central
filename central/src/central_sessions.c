@@ -33,6 +33,13 @@ uint64_t central_sessions_admit(central_sessions *s,const central_tls_policy *p,
     s->snapshot->bindings[i].online=1;
     return s->live[i].generation;
 }
+size_t central_sessions_assignment(const central_sessions *s,SSL *source,uint8_t *out,size_t cap) {
+    size_t i;
+    if(!s||!s->snapshot||!source)return 0;
+    for(i=0;i<s->snapshot->edge_count;++i)
+        if(s->live[i].channel==source)return central_wire_assignment(s->snapshot,i,out,cap);
+    return 0;
+}
 int central_sessions_disconnect(central_sessions *s,uint64_t generation) {
     size_t i;
     if(!s||!s->snapshot||!generation) return 0;

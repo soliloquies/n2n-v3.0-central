@@ -119,6 +119,10 @@ static void session_tests(const central_identity *server,const central_identity 
     uint64_t ga,gb;
     size_t n=0;
     central_dispatch d;
+    central_message message;
+    central_assignment assignment;
+    uint8_t assigned[CENTRAL_WIRE_MAX];
+    size_t assigned_len;
     uint8_t packet[20]={0x45,0,0,20,0,0,0,0,64,1,0,0,10,10,0,2,10,10,0,3};
     CHECK(sessions);
     CHECK(central_edge_tokens(b,server->cert,grant_b,sizeof(grant_b),token_b,sizeof(token_b)));
@@ -130,9 +134,13 @@ static void session_tests(const central_identity *server,const central_identity 
     CHECK(central_sessions_init(sessions,auth));
     session_pair(&sp,&ap,&sa,&ca);session_pair(&sp,&bp,&sb,&cb);
     CHECK(central_sessions_dispatch(sessions,sa,1,packet,sizeof(packet),&d)==CENTRAL_DROP_SESSION);
+    CHECK(!central_sessions_assignment(sessions,sa,assigned,sizeof(assigned)));
     ga=central_sessions_admit(sessions,&sp,sa,CENTRAL_IPV4);
     gb=central_sessions_admit(sessions,&sp,sb,CENTRAL_IPV4);
     CHECK(ga&&gb&&ga!=gb);
+    assigned_len=central_sessions_assignment(sessions,sa,assigned,sizeof(assigned));
+    CHECK(assigned_len&&central_wire_datagram(assigned,assigned_len,&message));
+    CHECK(central_wire_decode_assignment(&message,&assignment)&&assignment.ip[3]==2);
     session_pair(&sp,&ap,&dup,&dupc);
     CHECK(!central_sessions_admit(sessions,&sp,dup,CENTRAL_IPV4));
     CHECK(central_sessions_dispatch(sessions,dup,1,packet,sizeof(packet),&d)==CENTRAL_DROP_SESSION);
@@ -153,6 +161,7 @@ static void session_tests(const central_identity *server,const central_identity 
     CHECK(central_sessions_reload(sessions,next,&nextp,revoked,2,&n));
     CHECK(n==1&&revoked[0]==sb&&next->bindings[0].online);
     CHECK(!central_sessions_target(sessions,&d));
+    CHECK(!central_sessions_assignment(sessions,sb,assigned,sizeof(assigned)));
     CHECK(central_sessions_dispatch(sessions,sb,1,packet,sizeof(packet),&d)==CENTRAL_DROP_SESSION);
     CHECK(central_sessions_dispatch(sessions,sa,1,packet,sizeof(packet),&d)==CENTRAL_DROP_DESTINATION);
     CHECK(central_sessions_disconnect(sessions,ga)&&!next->bindings[0].online);

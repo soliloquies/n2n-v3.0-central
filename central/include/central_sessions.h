@@ -2,6 +2,7 @@
 #ifndef CENTRAL_SESSIONS_H
 #define CENTRAL_SESSIONS_H
 #include "central_tls.h"
+#include "central_wire.h"
 
 typedef struct {
     uint64_t generation; /* Server-local, never accepted from network. */
@@ -27,6 +28,8 @@ int central_sessions_init(central_sessions *s,central_authz *snapshot);
 uint64_t central_sessions_admit(central_sessions *s,const central_tls_policy *policy,
                                 SSL *ssl,central_frame_kind kind);
 int central_sessions_disconnect(central_sessions *s,uint64_t generation);
+/* Assignment is derived solely from an admitted authenticated channel. */
+size_t central_sessions_assignment(const central_sessions *s,SSL *source,uint8_t *out,size_t cap);
 /* Candidate must have passed full parser AND credential validation before
  * this call. New policy/contexts must be switched in the same loop iteration.
  * Returns revoked SSL handles to caller for closure, up to supplied capacity.
