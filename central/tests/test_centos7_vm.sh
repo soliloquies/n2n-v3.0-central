@@ -68,8 +68,8 @@ GUEST
 # Require actual new boot ID and both enabled Edge services registered.
 for i in $(seq 1 90); do
     kill -0 "$(cat "$work/qemu.pid")"
-    if "${guest[@]}" 'test "$(cat /proc/sys/kernel/random/boot_id)" != "$(cat /var/tmp/central-boot-id)" && sudo -n /usr/local/sbin/n2n-central-ctl status | grep -q "online=2" && ip -4 addr show dev n2nc0 | grep -q 10.77.12.11/24 && ip -4 addr show dev n2nc1 | grep -q 10.77.13.11/24'; then break; fi
+    if "${guest[@]}" 'old=$(sudo -n cat /var/tmp/central-boot-id) && new=$(cat /proc/sys/kernel/random/boot_id) && test -n "$old" && test -n "$new" && test "$old" != "$new" && sudo -n /usr/local/sbin/n2n-central-ctl status | grep -q "online=2" && sudo -n /sbin/ip -4 addr show dev n2nc0 | grep -q 10.77.12.11/24 && sudo -n /sbin/ip -4 addr show dev n2nc1 | grep -q 10.77.13.11/24'; then break; fi
     sleep 5
 done
-"${guest[@]}" 'test "$(cat /proc/sys/kernel/random/boot_id)" != "$(cat /var/tmp/central-boot-id)" && sudo -n systemctl is-active n2n-central-supernode n2n-central-edge@management n2n-central-edge@business && sudo -n /usr/local/sbin/n2n-central-ctl status | grep "online=2" && ip -4 addr show dev n2nc0 | grep 10.77.12.11/24 && ip -4 addr show dev n2nc1 | grep 10.77.13.11/24'
+"${guest[@]}" 'old=$(sudo -n cat /var/tmp/central-boot-id) && new=$(cat /proc/sys/kernel/random/boot_id) && test -n "$old" && test -n "$new" && test "$old" != "$new" && sudo -n systemctl is-active n2n-central-supernode && sudo -n systemctl is-active n2n-central-edge@management && sudo -n systemctl is-active n2n-central-edge@business && sudo -n /usr/local/sbin/n2n-central-ctl status | grep "online=2" && sudo -n /sbin/ip -4 addr show dev n2nc0 | grep 10.77.12.11/24 && sudo -n /sbin/ip -4 addr show dev n2nc1 | grep 10.77.13.11/24'
 echo 'CentOS 7 VM: kernel 3.10, actual reboot, dev.11 upgrade, multi-instance systemd services PASS'
