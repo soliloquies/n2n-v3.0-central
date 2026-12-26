@@ -8,9 +8,11 @@ case "$pkg" in
     *.deb) install_pkg() { dpkg -i "$pkg"; }; remove_pkg() { dpkg -r n2n-central; } ;;
     *) exit 2 ;;
 esac
-[ "$(id -u)" = 0 ] && [ -d /run/systemd/system ] && [ -c /dev/net/tun ]
+test "$(id -u)" = 0
+test -d /run/systemd/system
+test -c /dev/net/tun
 test ! -e /etc/n2n-central
-! ip link show n2nc0
+if ip link show n2nc0; then echo "Unexpected TAP n2nc0" >&2; exit 1; fi
 cleanup() {
     systemctl stop n2n-central-edge n2n-central-supernode || :
     journalctl -u n2n-central-edge -u n2n-central-supernode --no-pager -n 60 || :
@@ -36,13 +38,14 @@ for i in $(seq 1 30); do
     if /usr/local/sbin/n2n-central-ctl status | grep -q 'online=1 tcp=1' && ip -4 addr show dev n2nc0 | grep -q '10.77.12.11/24'; then break; fi
     sleep 1
 done
-systemctl is-active n2n-central-supernode n2n-central-edge
+systemctl is-active n2n-central-supernode
+systemctl is-active n2n-central-edge
 /usr/local/sbin/n2n-central-ctl status | grep 'online=1 tcp=1'
 ip -4 addr show dev n2nc0 | grep '10.77.12.11/24'
 systemctl reload n2n-central-supernode
 /usr/local/sbin/n2n-central-ctl status | grep 'online=1 tcp=1'
 systemctl stop n2n-central-edge
-! ip link show n2nc0
+if ip link show n2nc0; then echo "Unexpected TAP n2nc0" >&2; exit 1; fi
 # Test actual forced UDP with services, including legacy kernels in the VM.
 sed -i 's/transport=tcp/transport=udp/' edge.conf
 systemctl start n2n-central-edge
@@ -58,5 +61,19 @@ sha256sum server.key edge.conf edges.conf supernode.conf > /tmp/central-systemd-
 install_pkg
 sha256sum -c /tmp/central-systemd-config-sha
 systemctl start n2n-central-supernode
-/usr/local/sbin/n2n-central-ctl status
+# Type=simple returns before the application listens. Require bounded readiness.
+for i in $(seq 1 30); do
+    if /usr/local/sbin/n2n-central-ctl status | grep -q "online=0"; then break; fi
+    sleep 1
+done
+systemctl is-active n2n-central-supernode
+/usr/local/sbin/n2n-central-ctl status | grep "online=0"
+systemctl start n2n-central-edge
+for i in $(seq 1 40); do
+    if /usr/local/sbin/n2n-central-ctl status | grep -q "online=1 tcp=0 udp=1" && ip -4 addr show dev n2nc0 | grep -q "10.77.12.11/24"; then break; fi
+    sleep 1
+done
+systemctl is-active n2n-central-edge
+/usr/local/sbin/n2n-central-ctl status | grep "online=1 tcp=0 udp=1"
+ip -4 addr show dev n2nc0 | grep "10.77.12.11/24"
 echo 'Actual systemd units and packaged upgrade PASS (see uname and systemctl version for kernel/userland)'
