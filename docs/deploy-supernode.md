@@ -94,7 +94,8 @@ enabled=true
     chown n2n-central:n2n-central /etc/n2n-central/{supernode.conf,edges.conf,server.key}
     chmod 600 /etc/n2n-central/{supernode.conf,edges.conf,server.key}
     systemctl daemon-reload
-    systemctl enable --now n2n-central-supernode
+    systemctl enable n2n-central-supernode
+    systemctl start n2n-central-supernode
     systemctl status n2n-central-supernode
     n2n-central-ctl status
     n2n-central-ctl list

@@ -41,7 +41,8 @@ transport=auto
 
     chown root:root /etc/n2n-central/edge.conf
     chmod 600 /etc/n2n-central/edge.conf
-    systemctl enable --now n2n-central-edge
+    systemctl enable n2n-central-edge
+    systemctl start n2n-central-edge
     systemctl status n2n-central-edge
     ip -4 addr show dev n2nc0
 

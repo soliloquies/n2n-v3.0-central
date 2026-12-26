@@ -42,12 +42,13 @@ install -m 0600 -o n2n-central -g n2n-central /tmp/test-server.key /etc/n2n-cent
 rm -f /tmp/test-server.key
 printf 'retained test config\n' > /etc/n2n-central/edge.conf
 (cd /etc/n2n-central && sha256sum server.key edge.conf > /tmp/config-checksums)
+stat -c "%a %u %g %n" /etc/n2n-central/server.key /etc/n2n-central/edge.conf > /tmp/config-modes
 install_pkg "$pkg"
 (cd /etc/n2n-central && sha256sum -c /tmp/config-checksums)
+stat -c "%a %u %g %n" /etc/n2n-central/server.key /etc/n2n-central/edge.conf | cmp /tmp/config-modes -
 for name in edge supernode ctl keygen; do cmp "$bin/n2n-central-$name" "/usr/local/sbin/n2n-central-$name"; done
 dir=/usr/lib/systemd/system
-[ "$format" != tar ] || dir=/etc/systemd/system
-systemd --version
+systemctl --version
 if ! systemd-analyze verify "$dir/n2n-central-supernode.service" "$dir/n2n-central-edge.service" > /tmp/unit-verify.log 2>&1; then
     cat /tmp/unit-verify.log; exit 1
 fi
@@ -55,5 +56,6 @@ cat /tmp/unit-verify.log
 if grep -Ei "Unknown (lvalue|key|section)|Failed to parse" /tmp/unit-verify.log; then exit 1; fi
 remove_pkg
 (cd /etc/n2n-central && sha256sum -c /tmp/config-checksums)
+stat -c "%a %u %g %n" /etc/n2n-central/server.key /etc/n2n-central/edge.conf | cmp /tmp/config-modes -
 for name in edge supernode ctl keygen; do test ! -e "/usr/local/sbin/n2n-central-$name"; done
 echo "$format lifecycle, binary identity, configuration retention and unit verification PASS"

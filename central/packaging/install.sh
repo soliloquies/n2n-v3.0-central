@@ -21,7 +21,7 @@ case "${1:-}" in
             fi
         done
     fi
-    install -d /usr/local/sbin /etc/systemd/system /usr/share/doc/n2n-central
+    install -d /usr/local/sbin /usr/lib/systemd/system /usr/share/doc/n2n-central
     for name in edge supernode ctl keygen; do
         dst=/usr/local/sbin/n2n-central-$name
         tmp=$(mktemp "$dst.XXXXXX")
@@ -29,7 +29,7 @@ case "${1:-}" in
         mv -f "$tmp" "$dst"
     done
     for unit in n2n-central-edge.service n2n-central-supernode.service; do
-        install -m 0644 "$unit" "/etc/systemd/system/$unit"
+        install -m 0644 "$unit" "/usr/lib/systemd/system/$unit"
     done
     for file in *.example *.md COPYING OPENSSL-LICENSE.txt BUILD-INFO.txt; do
         install -m 0644 "$file" "/usr/share/doc/n2n-central/$file"
@@ -39,7 +39,7 @@ case "${1:-}" in
  uninstall)
     sh stop.sh
     for name in edge supernode ctl keygen; do rm -f "/usr/local/sbin/n2n-central-$name"; done
-    for name in edge supernode; do rm -f "/etc/systemd/system/n2n-central-$name.service"; done
+    for name in edge supernode; do rm -f "/usr/lib/systemd/system/n2n-central-$name.service"; done
     for file in *.example *.md COPYING OPENSSL-LICENSE.txt BUILD-INFO.txt; do
         rm -f "/usr/share/doc/n2n-central/$file"
     done

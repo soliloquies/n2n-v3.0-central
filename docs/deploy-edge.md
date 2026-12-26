@@ -37,7 +37,8 @@ transport=tcp 强制 TCP，udp 强制 UDP，auto 优先 UDP 并在质量恶化�
 
     chown root:root /etc/n2n-central/edge.conf
     chmod 600 /etc/n2n-central/edge.conf
-    systemctl enable --now n2n-central-edge
+    systemctl enable n2n-central-edge
+    systemctl start n2n-central-edge
     systemctl status n2n-central-edge
     journalctl -u n2n-central-edge -n 100 --no-pager
     ip -4 addr show dev n2nc0
