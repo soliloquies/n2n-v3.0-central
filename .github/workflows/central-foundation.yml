@@ -39,6 +39,8 @@ jobs:
           ${{ matrix.cc }} -std=c99 -Wall -Wextra -Werror -pedantic -O2 -Icentral/include central/src/central_guard.c central/tests/test_guard.c -o test-central-guard
           file test-central-guard
           ${{ matrix.runner }} ./test-central-guard
+          ${{ matrix.cc }} -std=c99 -Wall -Wextra -Werror -pedantic -O2 -Icentral/include central/src/central_guard.c central/src/central_authz.c central/tests/test_authz.c -o test-central-authz
+          ${{ matrix.runner }} ./test-central-authz
   macos:
     name: Guard / macos-arm64
     runs-on: macos-14
@@ -49,6 +51,8 @@ jobs:
           clang --version
           clang -std=c99 -Wall -Wextra -Werror -pedantic -O2 -Icentral/include central/src/central_guard.c central/tests/test_guard.c -o test-central-guard
           ./test-central-guard
+          clang -std=c99 -Wall -Wextra -Werror -pedantic -O2 -Icentral/include central/src/central_guard.c central/src/central_authz.c central/tests/test_authz.c -o test-central-authz
+          ./test-central-authz
   windows:
     name: Guard / windows-x64
     runs-on: windows-2022
@@ -66,3 +70,5 @@ jobs:
       - run: |
           gcc -std=c99 -Wall -Wextra -Werror -pedantic -g -fsanitize=address,undefined -fno-omit-frame-pointer -Icentral/include central/src/central_guard.c central/tests/test_guard.c -o test-central-guard
           ./test-central-guard
+          gcc -std=c99 -Wall -Wextra -Werror -pedantic -g -fsanitize=address,undefined -fno-omit-frame-pointer -Icentral/include central/src/central_guard.c central/src/central_authz.c central/tests/test_authz.c -o test-central-authz
+          ./test-central-authz
