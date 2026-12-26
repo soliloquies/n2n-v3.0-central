@@ -91,3 +91,10 @@ are unimplemented. Stage 1 remains open; frozen DEVELOPMENT.md is unchanged.
   logs poll errors. Added 1024-descriptor live regression and synchronized test
   listener readiness before starting AUTO. Re-run required; do not use old run
   as an acceptance result. Full network and gated packaging remain pending.
+
+### Linux native functional test gate — PASS
+
+- Validated code commit: 064ee0db262f729b7e3b9c16f69c18eef66b5c6e.
+- Runtime CI 51879620335 native-network job 160395695553: PASS, all eight CTest cases pass, plus actual Linux TAP network namespaces, bidirectional TCP/UDP ICMP 3/3, spoofed IPv4 0/2 with source_ip=2, UDP blackhole fallback to TCP, stable recovery to UDP at unchanged 10.77.11.12/24, post-switch ICMP 3/3, and revocation ICMP 0/2. No Supernode TAP or new Edge default route. Actual management socket and commands pass CTest. This supersedes the earlier root test failure.
+- Crypto CI 51879620398: AMD64 and i686 and ASan/UBSan PASS at inspection; ARM64 and ARMv7 jobs still running. Gated artifacts in runtime CI 51879620335 are building for all four Linux architectures.
+- Linux AMD64 now eligible for isolated manual functional testing once its development artifact is available. Still NOT beta.1 or production-ready. Remaining limitations include physical ARM/i686, Debian 11 compatibility, full installation lifecycle, full A–F checklist, real ISP long-term loss/NAT and recovery stability, management metric completeness and independent security review. The tested fallback waited for prior session expiry; interface recreated rather than preserved during switch.
