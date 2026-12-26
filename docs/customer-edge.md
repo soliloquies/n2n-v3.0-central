@@ -9,6 +9,7 @@
 登录服务器，切换 root，将安装包复制到 /tmp，核对实际文件名及 SHA256
 与管理员提供的预期值完全一致：
 
+    export PATH=/usr/local/sbin:$PATH
     cd /tmp
     sha256sum <PACKAGE_FILENAME>
 

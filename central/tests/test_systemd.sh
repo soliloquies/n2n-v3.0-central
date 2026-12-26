@@ -21,8 +21,8 @@ trap cleanup EXIT
 install_pkg
 cd /etc/n2n-central
 umask 077
-n2n-central-keygen --init-server server.key
-n2n-central-keygen --edge server.key one.grant one.key
+/usr/local/sbin/n2n-central-keygen --init-server server.key
+/usr/local/sbin/n2n-central-keygen --edge server.key one.grant one.key
 {
     printf '[community:CI]\nsubnet=10.77.12.0/24\n[edge:one]\ncommunity=CI\nip=10.77.12.11\nkey='
     cat one.grant; printf '\nenabled=true\n'
@@ -33,24 +33,24 @@ chown n2n-central:n2n-central server.key edges.conf supernode.conf
 systemctl start n2n-central-supernode
 systemctl start n2n-central-edge
 for i in $(seq 1 30); do
-    if n2n-central-ctl status | grep -q 'online=1 tcp=1' && ip -4 addr show dev n2nc0 | grep -q '10.77.12.11/24'; then break; fi
+    if /usr/local/sbin/n2n-central-ctl status | grep -q 'online=1 tcp=1' && ip -4 addr show dev n2nc0 | grep -q '10.77.12.11/24'; then break; fi
     sleep 1
 done
 systemctl is-active n2n-central-supernode n2n-central-edge
-n2n-central-ctl status | grep 'online=1 tcp=1'
+/usr/local/sbin/n2n-central-ctl status | grep 'online=1 tcp=1'
 ip -4 addr show dev n2nc0 | grep '10.77.12.11/24'
 systemctl reload n2n-central-supernode
-n2n-central-ctl status | grep 'online=1 tcp=1'
+/usr/local/sbin/n2n-central-ctl status | grep 'online=1 tcp=1'
 systemctl stop n2n-central-edge
 ! ip link show n2nc0
 # Test actual forced UDP with services, including legacy kernels in the VM.
 sed -i 's/transport=tcp/transport=udp/' edge.conf
 systemctl start n2n-central-edge
 for i in $(seq 1 40); do
-    if n2n-central-ctl status | grep -q 'online=1 tcp=0 udp=1' && ip -4 addr show dev n2nc0 | grep -q '10.77.12.11/24'; then break; fi
+    if /usr/local/sbin/n2n-central-ctl status | grep -q 'online=1 tcp=0 udp=1' && ip -4 addr show dev n2nc0 | grep -q '10.77.12.11/24'; then break; fi
     sleep 1
 done
-n2n-central-ctl status | grep 'online=1 tcp=0 udp=1'
+/usr/local/sbin/n2n-central-ctl status | grep 'online=1 tcp=0 udp=1'
 ip -4 addr show dev n2nc0 | grep '10.77.12.11/24'
 systemctl stop n2n-central-edge
 systemctl stop n2n-central-supernode
@@ -58,5 +58,5 @@ sha256sum server.key edge.conf edges.conf supernode.conf > /tmp/central-systemd-
 install_pkg
 sha256sum -c /tmp/central-systemd-config-sha
 systemctl start n2n-central-supernode
-n2n-central-ctl status
+/usr/local/sbin/n2n-central-ctl status
 echo 'Actual systemd units and packaged upgrade PASS (see uname and systemctl version for kernel/userland)'

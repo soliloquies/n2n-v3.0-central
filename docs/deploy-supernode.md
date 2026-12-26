@@ -10,6 +10,7 @@
 下载对应的 RPM 或 DEB 至 /tmp，以下操作以 root 执行，选择一种格式，
 不要混用。文件名以实际发布页为准。
 
+    export PATH=/usr/local/sbin:$PATH
     cd /tmp
     sha256sum -c SHA256SUMS
     rpm -Uvh ./n2n-central-*.rpm       # CentOS 7

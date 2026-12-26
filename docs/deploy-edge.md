@@ -12,6 +12,7 @@ nce1 enrollment token 与服务器地址。不需要自行生成 IP 或 MAC，
 若下载完整 SHA256SUMS，未下载的其他包会报缺失；只核对本地包时
 从可信发布页复制与文件名匹配的完整校验行交给 sha256sum -c -。
 
+    export PATH=/usr/local/sbin:$PATH
     uname -m
     getconf GNU_LIBC_VERSION
     modprobe tun
