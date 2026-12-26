@@ -1,6 +1,6 @@
 # Central configuration (development)
 
-The samples in central/config are not deployable until the runtime is implemented.
+The samples in central/config are deployable after replacing placeholders with real credentials; see the Linux deployment guides.
 Place the actual configuration and credentials under administrator-controlled
 directories (default /etc/n2n-central). Use absolute paths for service deployment.
 POSIX private-file reads require regular files owned by the effective service user,
@@ -21,8 +21,7 @@ substitution or inline comments. Defaults follow DEVELOPMENT.md:
 IPv4 listen 0.0.0.0, port 57654, both transports enabled, peer forwarding enabled,
 timeout 120 seconds and info logging. session-timeout accepts integers 1–86400.
 At least one transport must be enabled. IPv6 overlay, multiple active sessions
-and TCP management cannot be enabled in this increment (local management itself
-is still pending). Relative paths are interpreted relative to the process's
+and TCP management cannot be enabled in this increment (local Unix socket management is implemented). Relative paths are interpreted relative to the process's
 working directory; use absolute paths for predictable service operation.
 
 ## Edge
@@ -42,13 +41,11 @@ central_server_load and central_edge_load return owned complete candidates only
 after private-file reads, strict syntax and credential/policy checks succeed.
 Failure returns a static reason and optional line number without echoing inputs.
 The server loader validates grants including disabled entries. It does not mutate
-an active session table. A future event loop must implement atomic publication,
-close revoked channels and clear queues; socket-affecting config changes and a
+an active session table. The live Linux event loop implements atomic publication, revocation and queued-data checks; socket-affecting config changes and a
 server identity change must not be silently applied as an edges.conf-only reload.
 Changes disabling Edge forwarding must invalidate queued data. Configuration
 files are not assumed to be an atomic multi-file transaction; provision them
-before replacing the active configuration. Windows ACLs, management endpoint
-and service execution are not implemented.
+before replacing the active configuration. Windows ACLs and service execution are not implemented. Linux local management is implemented.
 
 ## Authorization table (edges.conf)
 

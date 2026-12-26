@@ -49,7 +49,8 @@ static int handshake(SSL *ssl,int fd,int udp) {
     return 0;
 }
 static int set_addr(int ctl,struct ifreq *ifr,unsigned long req,const uint8_t ip[4]) {
-    struct sockaddr_in a={.sin_family=AF_INET};
+    struct sockaddr_in a={0};
+    a.sin_family=AF_INET;
     memcpy(&a.sin_addr,ip,4);memcpy(&ifr->ifr_addr,&a,sizeof(a));
     return ioctl(ctl,req,ifr)==0;
 }
@@ -176,10 +177,10 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered) {
     struct sockaddr_in peer={0};
     const central_tls_policy *policy=udp?&cfg->udp:&cfg->tcp;
     int fd=connect_peer(&cfg->config,udp,&peer),r,read_wait=POLLIN,write_wait=0;
-    SSL *ssl=NULL;edge_state e={.tap=-1,.udp=udp};
+    SSL *ssl=NULL;edge_state e={0}; e.tap=-1; e.udp=udp;
     uint8_t rx[CENTRAL_WIRE_MAX+1],tx[CENTRAL_WIRE_MAX],frame[CENTRAL_WIRE_PAYLOAD+1],kind=0;
     central_wire_stream stream={0};size_t txlen=0;
-    recovery probe={.fd=-1};uint64_t next_probe=now_sec()+120;
+    recovery probe={0}; probe.fd=-1;uint64_t next_probe=now_sec()+120;
     uint64_t start=now_sec(),last_register=start;
     if(fd<0)return 0;
     ssl=SSL_new(policy->ctx);

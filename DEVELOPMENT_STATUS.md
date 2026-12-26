@@ -102,3 +102,14 @@ are unimplemented. Stage 1 remains open; frozen DEVELOPMENT.md is unchanged.
 ### Linux AMD64 legacy-userland compatibility follow-up
 
 User smoke test: AMD64 Debian package SHA256 and --version PASS on cloud host (Debian); on CentOS 7 (kernel 3.10.0-1160.119.1.el7.x86_64) dynamic binaries fail to load libssl.so.3. Added separate glibc 2.17 / OpenSSL 3.5.10 static compatibility workflow, tests in CentOS 7, Debian 11, Debian 12 container userlands, and native TAP/AUTO test with compatibility artifact. No protocol changes. The new workflow must pass before the compatibility package is considered validated; a real CentOS 7 kernel 3.10 test remains outstanding. See docs/linux-amd64-compat.md.
+
+
+### 2026-12-26 — consolidated Linux AMD64 delivery
+
+- Scope update by user: only CentOS 7 / Debian 11 / Debian 12 x86-64 builds for this round; other platforms paused, original branches and frozen protocol/security design unchanged.
+- Latest previous CI at f04dcee: compatibility run 51882905066 job 160406229715 failed on GCC missing-field-initializers (linux_supernode.c lines 176, 200). Explicit initialization fixes without changing compiler flags. Other upstream and ARM jobs wasted resources; paused workflow definitions preserved outside the workflow directory.
+- One pinned CentOS 7 baseline build with cached static OpenSSL, ELF version and SONAME checks; package assembly uses the same four binaries for RPM, DEB and tar. Config/credentials are deliberately not package-owned. Service updates require admin-controlled restart.
+- Consolidated workflow runs target-container version / crypto / live socket and package lifecycle + unit verification, runner TAP/AUTO and booted systemd service integration, ASan/UBSan, upstream smoke. Prerelease publishing is gated on every job succeeding, and explicitly development only. New run PENDING; inspect Actions for exact commit/run and result. Candidate artifacts are NOT validated releases.
+- Deployment docs: INSTALL.md, docs/deploy-supernode.md, docs/deploy-edge.md, docs/customer-edge.md.
+- Pending manual gates: physical CentOS 7 kernel 3.10 and booted systemd 219 (including SELinux, TAP, upgrade/rollback); real Debian 11/12 hosts and reboot; actual ISP UDP QoS/NAT, long-term stability and independent security review. Container userlands use the runner kernel. No beta.1 or production release claim.
+- Local GCC 14.2 strict compilation of all four apps and seven test executables, guard/authz/wire/config/TLS/DTLS/keygen/startup checks PASS. Local live socket check FAIL at management listener startup in restricted sandbox; no local Docker/systemd/TAP runtime validation. CI remains the authoritative compatibility gate.

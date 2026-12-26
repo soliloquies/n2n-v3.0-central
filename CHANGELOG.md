@@ -1,5 +1,14 @@
 # Changelog
 
+## Central 3.0.1 development compatibility follow-up (2026-12-26)
+
+- Preserve strict GCC warnings; explicitly zero-initialize socket structures for legacy GCC.
+- One AMD64 glibc 2.17 build, statically linked pinned OpenSSL 3.5.10, cached dependencies, target userland checks.
+- Pause unrelated upstream and other-platform workflows on central; retain AMD64 security, sanitizer, upstream smoke, TAP and systemd checks.
+- Assemble RPM, DEB and tar.gz from identical binaries; preserve existing configuration and credentials.
+- Add administrator and customer deployment documentation, lifecycle tests and gated development prerelease.
+- Actual CentOS 7 kernel/systemd boot and sustained ISP testing remain manual gates; no production claim.
+
 ## n2n 2.8 (August 2020)
 
 This release brings significant new features to n2n's crypto world and offers

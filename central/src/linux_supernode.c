@@ -173,7 +173,8 @@ static void service(server *s,client *c,short events) {
 }
 static int listener(const central_server_config *cfg) {
     int fd=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0),one=1;
-    struct sockaddr_in a={.sin_family=AF_INET,.sin_port=htons((uint16_t)cfg->port)};
+    struct sockaddr_in a={0};
+    a.sin_family=AF_INET; a.sin_port=htons((uint16_t)cfg->port);
     if(fd<0)return -1;
     if(inet_pton(AF_INET,cfg->listen,&a.sin_addr)!=1||
        setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))||
@@ -197,7 +198,8 @@ static void accept_one(server *s,int lfd) {
  * exchange before consuming a per-peer socket. Never migrate an existing SSL. */
 static int udp_socket(const central_server_config *cfg,const struct sockaddr_in *peer) {
     int fd=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0),one=1;
-    struct sockaddr_in a={.sin_family=AF_INET,.sin_port=htons((uint16_t)cfg->port)};
+    struct sockaddr_in a={0};
+    a.sin_family=AF_INET; a.sin_port=htons((uint16_t)cfg->port);
     if(fd<0)return -1;
     if(inet_pton(AF_INET,cfg->listen,&a.sin_addr)!=1||
        setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))||
@@ -208,7 +210,8 @@ static int udp_socket(const central_server_config *cfg,const struct sockaddr_in 
 static void accept_udp(server *s,int lfd) {
     size_t i,slot=MAX_CLIENTS,pending=0,n=4;
     SSL *ssl=NULL;BIO_ADDR *addr=NULL;int fd=-1;
-    struct sockaddr_in peer={.sin_family=AF_INET};
+    struct sockaddr_in peer={0};
+    peer.sin_family=AF_INET;
     for(i=0;i<MAX_CLIENTS;i++) {
         if(s->clients[i].fd<0){if(slot==MAX_CLIENTS)slot=i;}
         else if(!s->clients[i].generation)pending++;

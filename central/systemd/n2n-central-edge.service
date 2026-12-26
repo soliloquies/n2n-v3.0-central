@@ -12,10 +12,12 @@ RestartSec=3
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectSystem=strict
+ProtectSystem=full
+# Legacy names supported by systemd 219; restrict writes across the root tree.
+ReadOnlyDirectories=/
 ProtectHome=yes
 # Linux Edge disables IPv6 on its own nonpersistent TAP before link-up.
-ReadWritePaths=/proc/sys/net/ipv6/conf
+ReadWriteDirectories=/proc/sys/net/ipv6/conf
 
 [Install]
 WantedBy=multi-user.target

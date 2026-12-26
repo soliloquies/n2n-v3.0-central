@@ -27,7 +27,8 @@ static int read_frame(peer *p,uint8_t *b,central_message *m) {
            central_wire_datagram(b,len+CENTRAL_WIRE_HEADER,m);
 }
 static void open_peer(peer *p,const char *cfg,int kind,int accepted) {
-    struct sockaddr_in a={.sin_family=AF_INET};struct timeval timeout={3,0};
+    struct sockaddr_in a={0};
+    a.sin_family=AF_INET;struct timeval timeout={3,0};
     uint8_t k=(uint8_t)kind,b[CENTRAL_WIRE_MAX];central_message m;size_t line;const char *reason;
     memset(p,0,sizeof(*p));
     p->cfg=central_edge_load(cfg,&line,&reason);CHECK(p->cfg);

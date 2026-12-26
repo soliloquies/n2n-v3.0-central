@@ -16,7 +16,10 @@ Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectSystem=strict
+ProtectSystem=full
+# Legacy names supported by systemd 219; restrict writes across the root tree.
+ReadOnlyDirectories=/
+ReadWriteDirectories=/run/n2n-central
 ProtectHome=yes
 
 [Install]

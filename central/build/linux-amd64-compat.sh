@@ -15,13 +15,20 @@ printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
 mkdir -p "$work" "$out/bin" "$out/test-bin"
 tar -xzf "$archive" -C "$work"
 cd "$work/openssl-$version"
-prefix="$work/openssl"
+prefix="/cache/openssl-$version"
+# Exact cache key in Actions includes the archive hash and builder inputs.
+if [[ ! -f "$prefix/.complete" ]]; then
+rm -rf "$prefix"
 # No shared crypto libraries, external providers or reliance on host OpenSSL.
 ./Configure linux-x86_64 no-shared no-module no-tests no-zlib no-zstd no-brotli \
   --prefix="$prefix" --libdir=lib --openssldir=/etc/n2n-central/openssl \
   -march=x86-64 -mtune=generic
 make -j4
 make install_sw
+touch "$prefix/.complete"
+fi
+gcc --version
+getconf GNU_LIBC_VERSION
 test -f "$prefix/lib/libssl.a"
 test -f "$prefix/lib/libcrypto.a"
 cd "$work"
@@ -59,7 +66,7 @@ for exe in "$out"/bin/n2n-central-* "$out"/test-bin/test-*; do
 done
 cp "$src/COPYING" "$out/bin/"
 cp "$work/openssl-$version/LICENSE.txt" "$out/bin/OPENSSL-LICENSE.txt"
-cp "$src/docs/linux-development-test.md" "$src/docs/linux-amd64-compat.md" "$out/bin/"
+cp "$src/docs/linux-development-test.md" "$src/docs/linux-amd64-compat.md" "$src/docs/deploy-supernode.md" "$src/docs/deploy-edge.md" "$src/docs/customer-edge.md" "$out/bin/"
 cp "$src"/central/systemd/*.service "$src"/central/config/*.example "$out/bin/"
 printf 'Git Commit: %s\nBuild Date: %s\nTarget: x86_64 glibc >=2.17\nOpenSSL: %s (static)\nOpenSSL source SHA256: %s\n' \
   "$GIT_SHA" "$date_utc" "$version" "$digest" > "$out/bin/BUILD-INFO.txt"
