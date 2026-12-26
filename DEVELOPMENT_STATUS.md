@@ -1,16 +1,28 @@
 # Development status
 
-## dev.12 candidate — 2026-12-26
+## Current delivery — v3.0-central.1-dev.12 (2026-12-26)
+
+- Status: **published Linux AMD64 development prerelease for isolated manual testing; not Beta or production.**
+- Release: https://github.com/soliloquies/n2n-v3.0-central/releases/tag/v3.0-central.1-dev.12
+- Tested source: `b6dc171f914c632ac3b0c2b70d9e6dc36f3c48c4`; CI https://github.com/soliloquies/n2n-v3.0-central/actions/runs/51907152387 — all 9 jobs including publish PASS.
+- Single static OpenSSL 3.5.10 Linux AMD64 build, all 11 ELF objects GLIBC <= 2.17; identical four application binaries in RPM/DEB/tar; published SHA256SUMS verification PASS.
+- CentOS 7 / Debian 11 / Debian 12 userland PASS, Debian package/tar and unit verification PASS, ASan/UBSan and upstream smoke PASS.
+- Native job 160484288221 PASS: real same-host TAPs, mixed TCP/UDP/AUTO, actual fallback/recovery, Community guard, source guard, revocation, independent template services, explicit/auto names, collision protection, distinct dev.11 DEB upgrade, reinstall and removal.
+- CentOS 7 VM job 160484288201 PASS: booted kernel 3.10.0-1160.80.1.el7.x86_64, systemd 219, SELinux Enforcing; actual RPM dev.11→dev.12 upgrade, RPM/tar lifecycle, template multi-instance all modes, safe conflicts, independent restart/revocation, real reboot and two re-registered Edge addresses (10.77.12.11/24 on n2nc0; 10.77.13.11/24 on n2nc1).
+- Published assets: n2n-central-3.0.1-0.dev.12.x86_64.rpm, n2n-central_3.0.1-dev.12_amd64.deb (internal DEB version 3.0.1~dev.12), n2n-central-3.0.1-dev.12-linux-amd64.tar.gz, SHA256SUMS.
+- Next: isolated manual test on user's actual hosts, distinct Supernode endpoints, long-running ISP transport recovery, rollback to dev.11 and real deployment review; Debian 11/12 checks are userland, not physical-machine boots. Auto names may change after reconnect; host-side routing is not segregated. No production designation.
+
+## dev.12 development history — 2026-12-26
 
 - Based on published dev.11 and central HEAD 0babd0eec051ed2699ff3b16c6d956f79fde435a.
 - Edge-only TAP name config (n2nc0 default, explicit name, auto), kernel-exclusive creation, fatal TAP conflict, per-instance systemd/config and package lifecycle. No Supernode or protocol changes.
 - Expanded existing native real TAP test to concurrent same-host different Community, actual AUTO fallback/recovery and cross-Community ARP denial. Expanded native and CentOS 7 booted systemd tests for two template services, all modes, independent stop/restart, collisions, auto names, revocation, enabled links, distinct dev.11 to dev.12 RPM/DEB upgrade, reinstall and removal, plus reboot persistence in the CentOS VM.
-- Local strict GCC compilation of four applications and seven test binaries, guard/authz/wire/config/TLS/DTLS/keygen/startup PASS; no local TAP or real systemd environment. GitHub CI pending, no dev.12 release claim until gates pass. Auto TAP name may change after reconnect; host routing is not segregated.
+- Local strict GCC compilation of four applications and seven test binaries, guard/authz/wire/config/TLS/DTLS/keygen/startup PASS; no local TAP or real systemd environment. Initial GitHub CI was pending before the subsequent successful delivery above. Auto TAP name may change after reconnect; host routing is not segregated.
 - CI #12 (51905689478): ABI build succeeded, all 11 objects GLIBC <= 2.17; sanitizer and upstream smoke PASS. Downloaded dev.11 DEB asset filename was normalized by GitHub and did not match SHA256SUMS name, blocking build and dependent jobs. Restore the canonical filename before verifying the original digest (no hash bypass), use release-safe filenames for dev.12 assets while keeping native DEB version unchanged, and rerun all gates.
 - CI #13 (51905889211, b1a180e): single static GLIBC 2.17 build/package, all three target userland jobs, ASan/UBSan, upstream smoke and native multi-Edge network/systemd gates PASS. Native actual AUTO fallback/recovery on shared host, Community isolation counter=3, collision status=2 and dev.11 DEB upgrade PASS. CentOS 7 booted 3.10/systemd 219 RPM/tar lifecycle, actual dev.11 RPM upgrade, multi-Edge all modes, conflict, revocation, configuration checksums and enabled links PASS. After a real reboot all three services active and online=2; final IP verification failed because non-root SSH PATH lacks ip. Use explicit sudo /sbin/ip and independently verify each service and new boot ID; re-run full release gate. No release from failed run.
-- Prior published dev.11 status below remains authoritative until new release succeeds.
+- The earlier dev.11 record below is retained as history; the current dev.12 delivery above supersedes it.
 
-## Current delivery — v3.0-central.1-dev.11 (2026-12-26)
+## Previous delivery — v3.0-central.1-dev.11 (2026-12-26)
 
 - Status: **published development prerelease for isolated manual Linux AMD64 testing; not Beta or production.**
 - Release: https://github.com/soliloquies/n2n-v3.0-central/releases/tag/v3.0-central.1-dev.11

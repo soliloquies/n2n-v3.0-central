@@ -1,11 +1,12 @@
 # Changelog
 
-## Central v3.0-central.1-dev.12 — candidate (2026-12-26)
+## Central v3.0-central.1-dev.12 (2026-12-26)
 
 - Independent same-host Linux Edge processes with explicit or kernel-allocated TAP names; existing n2nc0 default retained.
 - Atomic exclusive TAP creation, safe conflict failure; no changes to Supernode, credentials or transport protocol.
 - Instance systemd template, protected per-instance configs, package lifecycle and multiple Community deployment guide.
-- Expanded native and legacy VM tests; release gated on all compatibility, functional and security CI jobs.
+- Expanded native and legacy VM tests; CI 51907152387 all 9 jobs PASS, including actual CentOS 7 kernel 3.10/systemd 219 reboot and dual Edge autostart, distinct RPM/DEB upgrade, and native same-host AUTO/Community checks.
+- Published Linux AMD64 development prerelease with verified RPM, DEB, tar.gz and SHA256SUMS; physical target hosts and sustained ISP tests remain manual gates.
 
 ## Central v3.0-central.1-dev.11 (2026-12-26)
 
