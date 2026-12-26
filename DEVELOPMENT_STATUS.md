@@ -2,7 +2,9 @@
 
 ## Current delivery — v3.0-central.1-dev.12 (2026-12-26)
 
-- Status: **published Linux AMD64 development prerelease for isolated manual testing; not Beta or production.**
+- Status: **Long-term Testing — published Linux AMD64 development prerelease; pre-production, not Beta or production stable.**
+- Long-term test baseline: `main`, created from validated `central` snapshot `8bbb97d02420bcca717a5e2ad0042abe4b693f6a`. `central` remains the development branch; upstream `dev` and `3.0-stable` and all history are preserved. No upstream merge, source change, rebuild, retag or asset replacement.
+- During long-term testing, freeze feature expansion. Accept targeted bug/security fixes, stability and necessary performance improvements, with regression and manual tests before promotion to `main`. Verify prolonged sessions, ISP UDP loss/fallback/recovery, independent multi-Edge operation, reboot and rollback on actual target hosts. Production release requires explicit acceptance.
 - Release: https://github.com/soliloquies/n2n-v3.0-central/releases/tag/v3.0-central.1-dev.12
 - Tested source: `b6dc171f914c632ac3b0c2b70d9e6dc36f3c48c4`; CI https://github.com/soliloquies/n2n-v3.0-central/actions/runs/51907152387 — all 9 jobs including publish PASS.
 - Single static OpenSSL 3.5.10 Linux AMD64 build, all 11 ELF objects GLIBC <= 2.17; identical four application binaries in RPM/DEB/tar; published SHA256SUMS verification PASS.
