@@ -1,0 +1,73 @@
+name: Central crypto and session checks (development)
+on:
+  push:
+    branches: [central]
+  pull_request:
+    branches: [central]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    name: Crypto / linux-${{ matrix.arch }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+          - arch: i686
+            platform: linux/386
+          - arch: arm64
+            platform: linux/arm64
+          - arch: armv7
+            platform: linux/arm/v7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - run: |
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src:ro" -e "GIT_SHA=$GITHUB_SHA" debian:bookworm-slim sh -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends build-essential cmake libssl-dev openssl ca-certificates
+            uname -m; cc --version; openssl version
+            cmake -S /src/central -B /tmp/build -DCMAKE_BUILD_TYPE=Release -DCENTRAL_GIT_COMMIT="$GIT_SHA"
+            cmake --build /tmp/build -j2
+            ctest --test-dir /tmp/build --output-on-failure
+          '
+  macos:
+    name: Crypto / macos-arm64
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          test "$(uname -m)" = arm64
+          brew install openssl@3
+          cmake -S central -B central-build -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" -DCENTRAL_GIT_COMMIT="$GITHUB_SHA"
+          cmake --build central-build --config Release
+          ctest --test-dir central-build -C Release --output-on-failure
+  windows:
+    name: Crypto / windows-x64 (TLS only)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          vcpkg install openssl:x64-windows-static
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S central -B central-build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static "-DCENTRAL_GIT_COMMIT=$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build central-build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir central-build -C Release --output-on-failure
+  sanitizers:
+    name: Crypto / ASan and UBSan
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+          cmake -S central -B central-build -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build central-build
+          ctest --test-dir central-build --output-on-failure

@@ -59,7 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          cmake -S central -B central-build -A x64
+          cmake -S central -B central-build -A x64 -DCENTRAL_WITH_CRYPTO=OFF
           cmake --build central-build --config Release
           ctest --test-dir central-build -C Release --output-on-failure
   sanitizers:
