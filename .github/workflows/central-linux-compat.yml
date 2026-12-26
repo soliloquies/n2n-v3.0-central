@@ -1,0 +1,41 @@
+name: Central Linux AMD64 compatibility (development)
+on:
+  push:
+    branches: [central]
+    paths: ['central/**', '.github/workflows/central-linux-compat.yml', 'docs/linux-amd64-compat.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compat-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download pinned official OpenSSL release
+        run: |
+          mkdir -p input compat-output
+          curl --fail --location --retry 3 --output input/openssl-3.5.10.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+          echo '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  input/openssl-3.5.10.tar.gz' | sha256sum -c -
+      - name: Build on glibc 2.17 and validate ELF dependencies
+        run: |
+          docker pull quay.io/pypa/manylinux2014_x86_64
+          docker image inspect --format '{{index .RepoDigests 0}}' quay.io/pypa/manylinux2014_x86_64
+          docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/input:/input:ro" -v "$PWD/compat-output:/out" -e "GIT_SHA=$GITHUB_SHA" quay.io/pypa/manylinux2014_x86_64 bash /src/central/build/linux-amd64-compat.sh
+      - name: Test on CentOS 7, Debian 11 and Debian 12 userlands
+        run: |
+          for image in centos:7 debian:bullseye-slim debian:bookworm-slim; do
+            echo "Testing $image"
+            docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/compat-output:/out:ro" "$image" sh /src/central/tests/test_linux_compat_userland.sh /out/bin /out/test-bin /src
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: central-linux-amd64-glibc217-openssl-static-development
+          path: compat-output/bin/
+          if-no-files-found: error
+      - name: Verify compatibility build against actual TAP and AUTO switching
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iproute2 iputils-ping iptables
+          sudo modprobe tun || test -c /dev/net/tun
+          sudo sh central/tests/test_linux_netns.sh compat-output/bin
