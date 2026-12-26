@@ -41,7 +41,7 @@ done
 # Send verified packages and scripts over a loopback-only SSH connection.
 # Old OpenSSH lacks SFTP compatibility with modern scp defaults; use tar/stdin.
 mkdir -p "$work/payload/"{packages,bin,tests}
-cp "$packages"/* "$work/payload/packages/"
+cp "$packages"/*.rpm "$packages"/*.deb "$packages"/*.tar.gz "$packages"/SHA256SUMS "$work/payload/packages/"
 cp "$bin"/n2n-central-* "$work/payload/bin/"
 cp "$here"/{test_package_lifecycle,test_systemd}.sh "$work/payload/tests/"
 tar -C "$work/payload" -czf - . | "${guest[@]}" 'mkdir -p /tmp/central-payload && tar -xzf - -C /tmp/central-payload'
