@@ -17,7 +17,7 @@ tar -xzf "$archive" -C "$work"
 cd "$work/openssl-$version"
 prefix="$work/openssl"
 # No shared crypto libraries, external providers or reliance on host OpenSSL.
-./Configure linux-x86_64 no-shared no-module no-tests \
+./Configure linux-x86_64 no-shared no-module no-tests no-zlib no-zstd no-brotli \
   --prefix="$prefix" --libdir=lib --openssldir=/etc/n2n-central/openssl \
   -march=x86-64 -mtune=generic
 make -j4

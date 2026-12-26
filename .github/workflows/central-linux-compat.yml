@@ -19,9 +19,8 @@ jobs:
           echo '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  input/openssl-3.5.10.tar.gz' | sha256sum -c -
       - name: Build on glibc 2.17 and validate ELF dependencies
         run: |
-          docker pull quay.io/pypa/manylinux2014_x86_64
-          docker image inspect --format '{{index .RepoDigests 0}}' quay.io/pypa/manylinux2014_x86_64
-          docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/input:/input:ro" -v "$PWD/compat-output:/out" -e "GIT_SHA=$GITHUB_SHA" quay.io/pypa/manylinux2014_x86_64 bash /src/central/build/linux-amd64-compat.sh
+          docker build -f central/build/linux-amd64-compat.Dockerfile -t central-compat-builder .
+          docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/input:/input:ro" -v "$PWD/compat-output:/out" -e "GIT_SHA=$GITHUB_SHA" central-compat-builder bash /src/central/build/linux-amd64-compat.sh
       - name: Test on CentOS 7, Debian 11 and Debian 12 userlands
         run: |
           for image in centos:7 debian:bullseye-slim debian:bookworm-slim; do
