@@ -75,6 +75,7 @@ central_guard_result central_guard_packet(const central_binding *table,
     if (!out) return CENTRAL_DROP_STRUCTURE;
     memset(out, 0, sizeof(*out));
     out->target = SIZE_MAX;
+    out->arp_peer = SIZE_MAX;
     if (!table || source >= count || !table[source].enabled ||
         !table[source].online) return CENTRAL_DROP_SESSION;
     if (!allow_edge_to_edge) return CENTRAL_DROP_POLICY;
@@ -111,6 +112,7 @@ central_guard_result central_guard_packet(const central_binding *table,
             memcpy(out->arp_reply + 32, s->mac, 6);
             memcpy(out->arp_reply + 38, s->ip, 4);
             out->target = source;
+            out->arp_peer = target;
             return CENTRAL_PROXY_ARP;
         }
         if (be16(packet + 12) != 0x0800) return CENTRAL_DROP_PROTOCOL;

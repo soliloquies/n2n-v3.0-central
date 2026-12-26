@@ -1,14 +1,72 @@
-# Central configuration — implemented parser subset
+# Central configuration (development)
 
-The `central_authz_parse` module currently parses the static edges.conf authorization table only. This is a foundation library, not a running server. The candidate credential format and POSIX keygen are implemented in the crypto component; secure file loading by the daemon, atomic live reload and management CLI remain unimplemented.
+The samples in central/config are not deployable until the runtime is implemented.
+Place the actual configuration and credentials under administrator-controlled
+directories (default /etc/n2n-central). Use absolute paths for service deployment.
+POSIX private-file reads require regular files owned by the effective service user,
+with no group/other permission bits, exactly one hard link, and no final-component
+symlink. Use mode 0600, private trusted parent directories (no untrusted ancestor
+renames or symlinks), and atomic replacement rather than in-place writes. The
+reader bounds size, checks for NUL and detects changes in file size/metadata during
+reading; it is not a filesystem transaction or a defense against the trusted
+owner rewriting a file. Windows reads fail closed pending secure ACL integration.
 
-- Section names `[community:NAME]` and `[edge:ID]`; case-sensitive ASCII alphanumeric, dot, underscore, hyphen, up to 63 characters.
-- Community requires one `subnet` (canonical IPv4 /1–/30).
-- Edge requires `community`, `ip`, `key`, and `enabled=true|false`. Optional `mac` is six colon-delimited hex octets, unicast and nonzero.
-- Unknown or duplicate fields are rejected. Whole-line comments starting with # or ;, blank lines, LF/CRLF supported. Inline comments not supported. Ordering of sections does not matter.
-- Default MAC is locally administered unicast and stable from Edge ID (not a cryptographic identifier); collisions require a manual override. IP/MAC/key/ID must be globally unique, including disabled Edge entries. This stricter initial policy prevents ambiguous assignments.
-- Parser caps: 128 communities, 1024 edges, 8 MiB input and 4096 bytes per opaque enrollment token. Key text cannot contain whitespace; 43-character syntactic minimum is not proof of 256-bit entropy. The crypto component validates the actual nca1 public grant before building a server TLS policy. See central-crypto.md; do not use private nce1 enrollment keys in the server table. Placeholder keys are rejected.
-- Candidate snapshots start without online sessions. A live reload implementation must parse into a separate candidate, revalidate actual credentials, atomically switch snapshots, and revoke sessions whose identity/key/IP/MAC/community/subnet/enabled status changed. The comparator accounts for reordered sections and treats a changed subnet as authorization change. Old queued data must be invalidated.
-- Parser failure never alters a previously active snapshot and reports only line number (0 for cross-section semantic errors) plus static reason. Caller must erase input and securely read key-bearing files; snapshot destructor wipes storage.
+## Supernode
 
-See DEVELOPMENT.md for the complete frozen configuration design.
+The flat supernode.conf parser accepts exact, case-sensitive keys and values.
+Blank lines, full-line # or ; comments, CRLF, and surrounding ASCII spaces/tabs
+are supported. Unknown or duplicate settings, embedded controls/NUL, unbounded
+input, invalid numeric fields and unsupported options are rejected. No environment
+substitution or inline comments. Defaults follow DEVELOPMENT.md:
+IPv4 listen 0.0.0.0, port 57654, both transports enabled, peer forwarding enabled,
+timeout 120 seconds and info logging. session-timeout accepts integers 1–86400.
+At least one transport must be enabled. IPv6 overlay, multiple active sessions
+and TCP management cannot be enabled in this increment (local management itself
+is still pending). Relative paths are interpreted relative to the process's
+working directory; use absolute paths for predictable service operation.
+
+## Edge
+
+Only server (DNS hostname or IPv4 endpoint with explicit port) and key are
+required. transport defaults to auto and accepts tcp or udp. IPv6 transport
+literals are not supported in this initial parser. Client-selected IP, MAC,
+subnet and community options are not accepted. The key is a private nce1
+enrollment token; edges.conf, in contrast, uses the public nca1 grant.
+The startup loader validates the credential format/identity and constructs the
+secure policies for all enabled transports, then erases its plaintext token
+buffers. No actual connection or virtual interface is created by these loaders.
+
+## Candidate and reload boundary
+
+central_server_load and central_edge_load return owned complete candidates only
+after private-file reads, strict syntax and credential/policy checks succeed.
+Failure returns a static reason and optional line number without echoing inputs.
+The server loader validates grants including disabled entries. It does not mutate
+an active session table. A future event loop must implement atomic publication,
+close revoked channels and clear queues; socket-affecting config changes and a
+server identity change must not be silently applied as an edges.conf-only reload.
+Changes disabling Edge forwarding must invalidate queued data. Configuration
+files are not assumed to be an atomic multi-file transaction; provision them
+before replacing the active configuration. Windows ACLs, management endpoint
+and service execution are not implemented.
+
+## Authorization table (edges.conf)
+
+- Section names [community:NAME] and [edge:ID]: case-sensitive ASCII
+  alphanumeric, dot, underscore, hyphen, maximum 63 characters.
+- Community requires one canonical IPv4 /1–/30 subnet.
+- Edge requires community, ip, key and enabled=true|false. Optional mac
+  consists of six colon-delimited hex octets, unicast and nonzero.
+- Unknown/duplicate settings rejected; section ordering does not matter. Automatic
+  MAC uses a stable locally administered unicast value derived from Edge ID
+  (not cryptography); collisions require explicit override. IP/MAC/key/ID must
+  be globally unique, including disabled entries.
+- Limits: 128 communities, 1024 edges, 8 MiB, 4096 bytes per token. The
+  43-character syntactic minimum is not an entropy test. Actual nca1 grant
+  validation is mandatory; placeholders and private enrollment tokens are rejected.
+- The candidate starts offline. The authorization comparator accounts for
+  reordered sections and treats subnet changes as authorization changes.
+  Parser failure leaves previous state intact; errors contain a static reason
+  and line number (0 for cross-section semantic errors).
+
+See DEVELOPMENT.md for the frozen configuration design.

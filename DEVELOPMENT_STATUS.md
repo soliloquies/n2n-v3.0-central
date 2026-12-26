@@ -16,6 +16,8 @@
 - POSIX keygen executable (development only); private files 0600, no overwrite, private-file access checks. Windows ACL key generation fails closed pending implementation.
 - Session admission, duplicate-session refusal, guard dispatch, generation-bound queue target validation, candidate reload preserving unchanged authorizations and revoking changed sessions. No live transport loop yet.
 - Independent bounded Central wire framing, TCP fragmented/coalesced message parser, exact datagram decoder and trusted-session-derived fixed IP/MAC/subnet/community assignment. Actual socket state machine not implemented.
+- Strict Supernode/Edge runtime configuration parsers, shared POSIX private-file reader, combined syntax/identity/authorization/TLS-policy startup candidate loaders, and example configs. Windows private reads fail closed; local TCP management configuration is rejected until implemented.
+- Guarded TAP/TUN IPv4 output conversion with authoritative MAC reconstruction and bounded MTU; Proxy ARP queued reply now depends on both requester and queried peer session generations. Actual interface I/O/queues remain pending.
 - Six-architecture crypto component workflow added; Windows DTLS socket test and ACL keygen not implemented.
 
 ## Tests / limitations
@@ -25,7 +27,8 @@
 - Previous foundation workflow 51875879734: Linux AMD64/i686/ARM64/ARMv7 and Windows x64 jobs PASS, ASan/UBSan PASS; macOS ARM64 cancelled (NOT TESTED).
 - Local Linux AMD64 OpenSSL 3.5.10: TLS 1.3 BIO-pair and DTLS 1.2 real loopback UDP authenticated payload, wrong client/server, disabled grants, two-session duplicate rejection, invalidation on reload, source guard, keygen permissions/symlink/no-overwrite tests PASS. Crypto/session ASan+UBSan PASS with local leak detection disabled (ptrace restriction).
 - Local wire framing / server assignment unit tests PASS, including malformed/truncated messages and stream splitting/coalescing, ASan/UBSan PASS (local leak detection off). Authenticated session test additionally rejects assignment to non-admitted/revoked channel.
-- New crypto CI: pending. Windows DTLS runtime and POSIX keygen on macOS NOT TESTED.
+- Local Linux amd64 strict GCC builds and all existing guard/authz/wire/TLS/DTLS/session/keygen checks plus runtime config, startup candidate, private-file symlink/hardlink/FIFO/access-mode denial, mixed adapter output, and ARP revocation tests PASS. ASan/UBSan PASS (local leak detection off).
+- Previous crypto CI for 686e287: run 51877215093 queued at inspection. New increment CI pending. Windows DTLS runtime and POSIX keygen on macOS NOT TESTED.
 - Other acceptance checks A–F: NOT TESTED. Unit checks do not establish live-session or real-network security.
 - Security-critical integration, full baseline audit, complete runtime isolation, and Edge, Supernode and ctl executable entrypoints remain unimplemented; keygen is POSIX prototype only.
 - The initial IPv4 guard refuses IP options and unknown EtherTypes. It does not verify the transport/session authentication, replay checks, or manage queues; these are mandatory integration work.
@@ -33,6 +36,6 @@
 
 ## Next work
 1. Confirm new six-architecture crypto CI, source review and independent DTLS equivalence/security review; validate dependency packaging for Debian 11.
-2. Implement remaining server/edge config parsers, Windows ACL, secure file access integration, real runtime reload and active-session closure, isolated runtime entrypoints and paths.
+2. Implement Windows ACL, trusted runtime service directories, live reload (including explicit socket/identity-change policy) and active-session closure, isolated runtime entrypoints and paths. POSIX candidate loaders are implemented but not yet connected to live runtime.
 3. Implement live nonblocking authenticated TCP/UDP channel lifecycle, registration framing, DTLS cookies, timeouts and sole guarded data path, including TUN/TAP translation and revocation.
 4. Implement TCP/UDP/AUTO, management, platform adapters and packaging, full build/test/release workflows and mandatory acceptance tests.

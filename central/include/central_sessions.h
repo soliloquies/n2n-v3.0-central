@@ -19,6 +19,7 @@ typedef struct {
 typedef struct {
     uint64_t source_generation, destination_generation;
     central_guard_decision packet;
+    int proxy_arp;
 } central_dispatch;
 
 /* Single-thread event loop only. No data dispatch before admission.
@@ -38,6 +39,16 @@ int central_sessions_reload(central_sessions *s,central_authz *candidate,
                            const central_tls_policy *validated_policy,SSL **revoked,size_t capacity,size_t *revoked_count);
 central_guard_result central_sessions_dispatch(central_sessions *s,SSL *source,
     int allow_edge_to_edge,const uint8_t *data,size_t length,central_dispatch *out);
+/* Generate a canonical wire DATA frame exclusively from guarded input, using
+ * the destination session adapter; proxy ARP targets the source, but binds
+ * both source and ARP peer generations to the pending response. */
+typedef struct {
+    central_dispatch route;
+    size_t length;
+    uint8_t wire[CENTRAL_WIRE_MAX];
+} central_forward;
+central_guard_result central_sessions_forward(central_sessions *s,SSL *source,
+    int allow_edge_to_edge,const uint8_t *data,size_t length,central_forward *out);
 /* Validate both generations just before writing queued data. Output target
  * channel is borrowed, valid only until next event loop mutation. */
 SSL *central_sessions_target(const central_sessions *s,const central_dispatch *d);

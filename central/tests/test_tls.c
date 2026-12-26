@@ -119,6 +119,8 @@ static void session_tests(const central_identity *server,const central_identity 
     uint64_t ga,gb;
     size_t n=0;
     central_dispatch d;
+    central_forward forwarded,arp_queued;
+    uint8_t eth[34],arp[42]={0};
     central_message message;
     central_assignment assignment;
     uint8_t assigned[CENTRAL_WIRE_MAX];
@@ -136,7 +138,7 @@ static void session_tests(const central_identity *server,const central_identity 
     CHECK(central_sessions_dispatch(sessions,sa,1,packet,sizeof(packet),&d)==CENTRAL_DROP_SESSION);
     CHECK(!central_sessions_assignment(sessions,sa,assigned,sizeof(assigned)));
     ga=central_sessions_admit(sessions,&sp,sa,CENTRAL_IPV4);
-    gb=central_sessions_admit(sessions,&sp,sb,CENTRAL_IPV4);
+    gb=central_sessions_admit(sessions,&sp,sb,CENTRAL_ETHERNET);
     CHECK(ga&&gb&&ga!=gb);
     assigned_len=central_sessions_assignment(sessions,sa,assigned,sizeof(assigned));
     CHECK(assigned_len&&central_wire_datagram(assigned,assigned_len,&message));
@@ -149,6 +151,32 @@ static void session_tests(const central_identity *server,const central_identity 
     packet[15]=3;
     CHECK(central_sessions_dispatch(sessions,sa,1,packet,sizeof(packet),&d)==CENTRAL_DROP_SOURCE_IP);
     packet[15]=2;
+    CHECK(central_sessions_dispatch(sessions,sa,1,packet,sizeof(packet),&d)==CENTRAL_FORWARD_IPV4);
+    CHECK(central_sessions_forward(sessions,sa,1,packet,sizeof(packet),&forwarded)==CENTRAL_FORWARD_IPV4);
+    CHECK(central_sessions_target(sessions,&forwarded.route)==sb);
+    CHECK(central_wire_datagram(forwarded.wire,forwarded.length,&message)&&message.length==34);
+    CHECK(!memcmp(message.payload,auth->bindings[1].mac,6)&&!memcmp(message.payload+6,auth->bindings[0].mac,6));
+    CHECK(!memcmp(message.payload+14,packet,sizeof(packet)));
+    memcpy(eth,auth->bindings[0].mac,6);memcpy(eth+6,auth->bindings[1].mac,6);
+    eth[12]=8;eth[13]=0;memcpy(eth+14,packet,sizeof(packet));eth[29]=3;eth[33]=2;
+    CHECK(central_sessions_forward(sessions,sb,1,eth,sizeof(eth),&forwarded)==CENTRAL_FORWARD_IPV4);
+    CHECK(central_sessions_target(sessions,&forwarded.route)==sa);
+    CHECK(central_wire_datagram(forwarded.wire,forwarded.length,&message)&&message.length==20);
+    CHECK(!memcmp(message.payload,eth+14,20));
+    memset(arp,255,6);memcpy(arp+6,auth->bindings[1].mac,6);
+    arp[12]=8;arp[13]=6;arp[15]=1;arp[16]=8;arp[18]=6;arp[19]=4;arp[21]=1;
+    memcpy(arp+22,auth->bindings[1].mac,6);memcpy(arp+28,auth->bindings[1].ip,4);
+    memcpy(arp+38,auth->bindings[0].ip,4);
+    CHECK(central_sessions_forward(sessions,sb,1,arp,sizeof(arp),&arp_queued)==CENTRAL_PROXY_ARP);
+    CHECK(central_sessions_target(sessions,&arp_queued.route)==sb);
+    CHECK(central_wire_datagram(arp_queued.wire,arp_queued.length,&message)&&message.length==42);
+    CHECK(message.payload[21]==2&&!memcmp(message.payload+22,auth->bindings[0].mac,6));
+    /* Revoking the queried peer invalidates proxy ARP even while requester stays online. */
+    CHECK(central_sessions_disconnect(sessions,ga));
+    CHECK(!central_sessions_target(sessions,&arp_queued.route));
+    SSL_free(sa);SSL_free(ca);session_pair(&sp,&ap,&sa,&ca);
+    ga=central_sessions_admit(sessions,&sp,sa,CENTRAL_IPV4);
+    CHECK(ga&&!central_sessions_target(sessions,&arp_queued.route));
     CHECK(central_sessions_dispatch(sessions,sa,1,packet,sizeof(packet),&d)==CENTRAL_FORWARD_IPV4);
     /* Remove B. Candidate credential validation + reload must preserve A,
        invalidate B immediately and reject a queued forwarding decision. */

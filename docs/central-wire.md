@@ -13,3 +13,17 @@ Independent protocol within authenticated TLS/DTLS application data only. It is 
 | ERROR (6) | One-byte error code; semantics to be finalized. No credentials. |
 
 ASSIGN is generated only for an admitted channel via central_sessions_assignment; the client decoder checks host/subnet validity and MAC/name format. Transport state machine must enforce message direction (REGISTER first after authentication, assignment before data, no duplicate register), timeouts and limits; those runtime constraints are not implemented just by wire parser. No peer public endpoints transmitted.
+
+## Guarded adapter conversion
+
+central_sessions_forward builds a bounded wire DATA message only after session
+dispatch and source/destination guard checks. The destination's admitted adapter
+kind determines the output: canonical IPv4 for TUN/utun, or Ethernet with
+authoritative source and destination MACs for TAP. IPv4 payloads larger than
+the initial MTU are rejected; Ethernet padding is discarded during conversion.
+Proxy ARP replies are generated locally by the guard and delivered back to the
+requesting TAP. Their queue route binds the requester AND queried peer generation
+so revoking either invalidates delivery. The socket owner must call
+central_sessions_target immediately before each pending send/retry; it must
+discard unsent frames on revocation or policy changes and close partially written
+streams rather than continue a revoked frame. This is not yet a live packet loop.

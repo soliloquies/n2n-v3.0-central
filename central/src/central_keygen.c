@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "central_tls.h"
+#include "central_config.h"
 #include <stdio.h>
 #include <string.h>
 #ifndef _WIN32
@@ -51,27 +52,10 @@ static void usage(void) {
 }
 #ifndef _WIN32
 static int private_read(const char *path,char *out,size_t cap) {
-    int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-    struct stat st;
-    size_t n=0;
-    int good=0;
-    if(fd<0) return 0;
-    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_uid!=geteuid()||
-       (st.st_mode&077)||st.st_nlink!=1||st.st_size<=0||(uintmax_t)st.st_size>=cap) goto done;
-    while(n<cap) {
-        ssize_t r=read(fd,out+n,cap-n);
-        if(r<0&&errno==EINTR) continue;
-        if(r<0) goto done;
-        if(!r) break;
-        n+=(size_t)r;
-    }
-    if(n>=cap||memchr(out,0,n)) goto done;
-    if(n&&out[n-1]=='\n') --n;
-    out[n]=0;good=n>0;
-done:
-    close(fd);
-    if(!good) OPENSSL_cleanse(out,cap);
-    return good;
+    size_t n=central_private_read(path,out,cap);
+    if(n&&out[n-1]=='\n') out[--n]=0;
+    if(!n) {central_secret_clear(out,cap);return 0;}
+    return 1;
 }
 static int private_write(const char *path,const char *data) {
     int fd=open(path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);

@@ -1,0 +1,9 @@
+# Replace placeholder with the PUBLIC nca1 grant, never the private nce1 token.
+[community:PrivateVPN]
+subnet=10.10.11.0/24
+
+[edge:edge-001]
+community=PrivateVPN
+ip=10.10.11.11
+key=<EDGE_PUBLIC_GRANT>
+enabled=true

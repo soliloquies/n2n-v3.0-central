@@ -1,0 +1,5 @@
+# Replace the placeholder with the private nce1 enrollment token.
+# Keep the actual edge.conf private (0600, service user owner).
+server=vpn.example.com:57654
+key=<EDGE_ENROLLMENT_KEY>
+transport=auto

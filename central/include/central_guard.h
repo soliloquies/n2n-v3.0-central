@@ -31,7 +31,8 @@ typedef enum {
 typedef enum { CENTRAL_ETHERNET, CENTRAL_IPV4 } central_frame_kind;
 
 typedef struct {
-    size_t target;       /* Index in the trusted binding table. */
+    size_t target;       /* Delivery index in the trusted binding table. */
+    size_t arp_peer;     /* Authorized ARP lookup peer; must remain online. */
     size_t ip_offset;    /* For forwarding canonical IPv4 only. */
     size_t ip_length;
     uint8_t arp_reply[42];

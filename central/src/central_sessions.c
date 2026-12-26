@@ -95,10 +95,11 @@ central_guard_result central_sessions_dispatch(central_sessions *s,SSL *source,
     r=central_guard_packet(s->snapshot->bindings,s->snapshot->edge_count,i,allowed,
         s->live[i].kind,data,length,&out->packet);
     if(r==CENTRAL_FORWARD_IPV4||r==CENTRAL_PROXY_ARP) {
-        size_t dest=out->packet.target;
+        size_t dest=r==CENTRAL_PROXY_ARP?out->packet.arp_peer:out->packet.target;
         if(dest>=s->snapshot->edge_count||!s->live[dest].channel) {
             memset(out,0,sizeof(*out));return CENTRAL_DROP_SESSION;
         }
+        out->proxy_arp=r==CENTRAL_PROXY_ARP;
         out->source_generation=s->live[i].generation;
         out->destination_generation=s->live[dest].generation;
     }
@@ -106,12 +107,45 @@ central_guard_result central_sessions_dispatch(central_sessions *s,SSL *source,
 }
 SSL *central_sessions_target(const central_sessions *s,const central_dispatch *d) {
     size_t i;
-    int source=0;
+    SSL *source=NULL;
     SSL *target=NULL;
     if(!s||!s->snapshot||!d||!d->source_generation||!d->destination_generation) return NULL;
     for(i=0;i<s->snapshot->edge_count;++i) {
-        if(s->live[i].generation==d->source_generation) source=1;
+        if(s->live[i].generation==d->source_generation) source=s->live[i].channel;
         if(s->live[i].generation==d->destination_generation) target=s->live[i].channel;
     }
-    return source?target:NULL;
+    return source&&target?(d->proxy_arp?source:target):NULL;
+}
+
+central_guard_result central_sessions_forward(central_sessions *s,SSL *source,
+    int allowed,const uint8_t *data,size_t length,central_forward *out) {
+    central_guard_result r;
+    uint8_t frame[CENTRAL_WIRE_PAYLOAD];
+    const uint8_t *payload;
+    size_t n,i,d;
+    if(!out) return CENTRAL_DROP_STRUCTURE;
+    memset(out,0,sizeof(*out));
+    if(length>CENTRAL_WIRE_PAYLOAD) return CENTRAL_DROP_STRUCTURE;
+    r=central_sessions_dispatch(s,source,allowed,data,length,&out->route);
+    if(r==CENTRAL_PROXY_ARP) {
+        payload=out->route.packet.arp_reply;n=sizeof(out->route.packet.arp_reply);
+    } else if(r==CENTRAL_FORWARD_IPV4) {
+        n=out->route.packet.ip_length;
+        if(n>CENTRAL_INITIAL_MTU) goto fail;
+        d=out->route.packet.target;
+        payload=data+out->route.packet.ip_offset;
+        if(s->live[d].kind==CENTRAL_ETHERNET) {
+            for(i=0;i<s->snapshot->edge_count;++i)
+                if(s->live[i].channel==source) break;
+            if(i==s->snapshot->edge_count) goto fail;
+            memcpy(frame,s->snapshot->bindings[d].mac,6);
+            memcpy(frame+6,s->snapshot->bindings[i].mac,6);
+            frame[12]=8;frame[13]=0;
+            memcpy(frame+14,payload,n);n+=14;payload=frame;
+        }
+    } else return r;
+    out->length=central_wire_encode(CENTRAL_MSG_DATA,payload,n,out->wire,sizeof(out->wire));
+    if(out->length) return r;
+fail:
+    memset(out,0,sizeof(*out));return CENTRAL_DROP_STRUCTURE;
 }

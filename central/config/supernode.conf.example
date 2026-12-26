@@ -1,0 +1,13 @@
+# Development configuration; not a deployable VPN yet.
+listen=0.0.0.0
+port=57654
+edge-config=/etc/n2n-central/edges.conf
+server-key-file=/etc/n2n-central/server.key
+allow-tcp=true
+allow-udp=true
+allow-edge-to-edge=true
+allow-ipv6=false
+single-session=true
+session-timeout=120
+management-transport=local
+log-level=info
