@@ -6,6 +6,7 @@
 - Edge-only TAP name config (n2nc0 default, explicit name, auto), kernel-exclusive creation, fatal TAP conflict, per-instance systemd/config and package lifecycle. No Supernode or protocol changes.
 - Expanded existing native real TAP test to concurrent same-host different Community, actual AUTO fallback/recovery and cross-Community ARP denial. Expanded native and CentOS 7 booted systemd tests for two template services, all modes, independent stop/restart, collisions, auto names, revocation, enabled links, distinct dev.11 to dev.12 RPM/DEB upgrade, reinstall and removal, plus reboot persistence in the CentOS VM.
 - Local strict GCC compilation of four applications and seven test binaries, guard/authz/wire/config/TLS/DTLS/keygen/startup PASS; no local TAP or real systemd environment. GitHub CI pending, no dev.12 release claim until gates pass. Auto TAP name may change after reconnect; host routing is not segregated.
+- CI #12 (51905689478): ABI build succeeded, all 11 objects GLIBC <= 2.17; sanitizer and upstream smoke PASS. Downloaded dev.11 DEB asset filename was normalized by GitHub and did not match SHA256SUMS name, blocking build and dependent jobs. Restore the canonical filename before verifying the original digest (no hash bypass), use release-safe filenames for dev.12 assets while keeping native DEB version unchanged, and rerun all gates.
 - Prior published dev.11 status below remains authoritative until new release succeeds.
 
 ## Current delivery — v3.0-central.1-dev.11 (2026-12-26)

@@ -16,8 +16,10 @@ case "${1:-}" in
     sh setup.sh
     if [ -d /run/systemd/system ]; then
         units=$(systemctl list-units --all --type=service --no-legend --no-pager)
-        instances=$(printf '%s\n' "$units" | awk '$1 ~ /^n2n-central-edge@.+[.]service$/ {print $1}')
-        for unit in $instances n2n-central-edge.service n2n-central-supernode.service; do
+        instances=$(printf '%s\n' "$units" | awk '
+            $1 ~ /^(n2n-central-edge(@.+)?|n2n-central-supernode)[.]service$/ {print $1}
+            $2 ~ /^(n2n-central-edge(@.+)?|n2n-central-supernode)[.]service$/ {print $2}')
+        for unit in $instances; do
             state=$(systemctl show -p ActiveState "$unit")
             case "$state" in
                 ActiveState=inactive|ActiveState=failed) ;;

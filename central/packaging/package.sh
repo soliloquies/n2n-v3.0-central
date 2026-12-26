@@ -38,7 +38,7 @@ set -eu
 if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
 POST
 chmod 755 "$root/DEBIAN/"{postinst,prerm,postrm}
-dpkg-deb -Zgzip --root-owner-group --build "$root" "$out/n2n-central_3.0.1~dev.$run"_amd64.deb
+dpkg-deb -Zgzip --root-owner-group --build "$root" "$out/n2n-central_3.0.1-dev.$run"_amd64.deb
 rm -rf "$root/DEBIAN"
 top="$work/rpm"
 mkdir -p "$top"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}

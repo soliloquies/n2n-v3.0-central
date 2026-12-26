@@ -105,6 +105,14 @@ wait_edge() {
     done
     return 1
 }
+wait_offline() {
+    for i in $(seq 1 35); do
+        if ctl show "$1" | grep -q offline; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+wait_offline one
 edge_config management one tcp n2nc0
 edge_config business two auto n2nc1
 systemctl enable n2n-central-edge@management n2n-central-edge@business
@@ -139,11 +147,13 @@ test "$(cat /sys/class/net/n2ncpersist/ifindex)" = "$persist_index"
 ip tuntap del dev n2ncpersist mode tap
 # Automatic selection with occupied n2nc0; explicit UDP and then TCP.
 systemctl stop n2n-central-edge@business
+wait_offline two
 if ip link show n2nc1; then exit 1; fi
 edge_config business two udp auto
 systemctl start n2n-central-edge@business
 wait_edge two udp n2nc1 10.77.13.11/24
 systemctl stop n2n-central-edge@business
+wait_offline two
 edge_config business two tcp n2nc1
 systemctl start n2n-central-edge@business
 wait_edge two tcp n2nc1 10.77.13.11/24
@@ -155,6 +165,7 @@ business_pid=$(systemctl show -p MainPID n2n-central-edge@business)
 business_link=$(cat /sys/class/net/n2nc1/ifindex)
 for mode in udp auto; do
     systemctl stop n2n-central-edge@management
+    wait_offline one
     edge_config management one "$mode" n2nc0
     systemctl start n2n-central-edge@management
     wait_edge one udp n2nc0 10.77.12.11/24

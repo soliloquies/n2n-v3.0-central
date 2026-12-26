@@ -41,6 +41,12 @@ jobs:
         run: |
           mkdir previous-packages
           gh release download v3.0-central.1-dev.11 --repo "$GITHUB_REPOSITORY" --dir previous-packages
+          # GitHub normalizes special characters in uploaded asset names (e.g. ~).
+          # Restore the original dev.11 filename before checking the published hash.
+          set -- previous-packages/*.deb
+          test "$#" -eq 1 && test -f "$1"
+          expected='previous-packages/n2n-central_3.0.1~dev.11_amd64.deb'
+          if [ "$1" != "$expected" ]; then mv "$1" "$expected"; fi
           (cd previous-packages && sha256sum -c SHA256SUMS)
         env:
           GH_TOKEN: ${{ github.token }}
