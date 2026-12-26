@@ -313,6 +313,7 @@ int main(int argc,char **argv) {
     int lfd=-1,ufd=-1,mfd=-1,ctl=-1,rc=1;size_t i,line;uint64_t ctl_start=0;
     server *s;
     struct pollfd pf[MAX_CLIENTS+4];
+    size_t map[MAX_CLIENTS];
     if(argc==2&&!strcmp(argv[1],"--version")){version();return 0;}
     for(int j=1;j<argc;j++) {
         if(!strcmp(argv[j],"--config")&&j+1<argc)path=argv[++j];
@@ -337,7 +338,7 @@ int main(int argc,char **argv) {
     fprintf(stderr,"Central secure listeners ready\n");
     rc=0;
     while(!stopping) {
-        int timeout=250;
+        int timeout=250;size_t nfds=4;
         if(reloading){reloading=0;s->reload_ok=reload(s);}
         pf[0]=(struct pollfd){lfd,POLLIN,0};pf[1]=(struct pollfd){mfd,ctl<0?POLLIN:0,0};
         pf[2]=(struct pollfd){ctl,POLLIN,0};pf[3]=(struct pollfd){ufd,POLLIN,0};
@@ -348,16 +349,16 @@ int main(int argc,char **argv) {
                 else if(c->write_wait)e=(short)c->write_wait;
                 else {e=(short)c->read_wait;if(c->txlen)e|=POLLOUT;if(SSL_pending(c->ssl))timeout=0;}
             }
-            pf[i+4]=(struct pollfd){c->fd,e,0};
+            if(c->fd>=0){map[nfds-4]=i;pf[nfds++]=(struct pollfd){c->fd,e,0};}
         }
-        if(poll(pf,MAX_CLIENTS+4,timeout)<0){if(errno==EINTR)continue;rc=1;break;}
+        if(poll(pf,(nfds_t)nfds,timeout)<0){if(errno==EINTR)continue;perror("runtime poll");rc=1;break;}
         /* Process existing clients before accepting or management mutation. */
-        for(i=0;i<MAX_CLIENTS;i++) {
-            client *c=&s->clients[i];uint64_t t=now_sec();
+        for(i=4;i<nfds;i++) {
+            client *c=&s->clients[map[i-4]];uint64_t t=now_sec();
             if(c->fd<0)continue;
             if(c->dead||(!c->generation&&t-c->started>=(c->probe?75u:HANDSHAKE_TIMEOUT))||
                 (c->generation&&t-c->last>=s->cfg->config.session_timeout)) {close_client(s,c);continue;}
-            service(s,c,pf[i+4].revents);
+            service(s,c,pf[i].revents);
             if(c->dead)close_client(s,c);
         }
         if(ctl>=0&&(pf[2].revents||now_sec()-ctl_start>=2)) {

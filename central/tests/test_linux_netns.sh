@@ -43,11 +43,19 @@ for e in one two; do
 done
 "$bin/n2n-central-supernode" --config "$d/server.conf" --socket "$d/control.sock" &
 sp=$!
+# Avoid startup races causing AUTO to fall back before the listener is ready.
+for i in $(seq 1 10); do
+    kill -0 "$sp" || { wait "$sp"; exit 1; }
+    if "$bin/n2n-central-ctl" --socket "$d/control.sock" status; then break; fi
+    sleep 1
+done
+"$bin/n2n-central-ctl" --socket "$d/control.sock" status
 ip netns exec "$a" "$bin/n2n-central-edge" --config "$d/one.conf" & ap=$!
 ip netns exec "$b" "$bin/n2n-central-edge" --config "$d/two.conf" & bp=$!
 wait_mode() {
     expected=$1; seconds=$2
     for i in $(seq 1 "$seconds"); do
+        kill -0 "$sp" && kill -0 "$ap" && kill -0 "$bp" || return 1
         if "$bin/n2n-central-ctl" --socket "$d/control.sock" status | grep -q "$expected"; then
             ip -n "$a" -4 addr show dev n2nc0 | grep -q '10.77.11.11/24' &&
             ip -n "$b" -4 addr show dev n2nc0 | grep -q '10.77.11.12/24' && return 0

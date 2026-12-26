@@ -79,3 +79,15 @@ are unimplemented. Stage 1 remains open; frozen DEVELOPMENT.md is unchanged.
   replay accounting, preservation of TAP during switch, timeout/migration,
   full observability (RTT/loss/switch counters), and full A–F acceptance remain
   open. No production deployment or formal Beta tag.
+
+### First Linux CI run
+
+- Runtime workflow 51879396356, f835303: native CMake build and all 8 CTest
+  cases (including production Unix socket/ctl and TCP/DTLS live integration)
+  PASS. Crypto workflow 51879396243 ASan/UBSan job PASS.
+- Root network namespace step FAIL before registration: service stopped after
+  startup, consistent with poll() nfds larger than the root process's typical
+  1024 soft descriptor limit. Runtime now packs active poll entries only and
+  logs poll errors. Added 1024-descriptor live regression and synchronized test
+  listener readiness before starting AUTO. Re-run required; do not use old run
+  as an acceptance result. Full network and gated packaging remain pending.

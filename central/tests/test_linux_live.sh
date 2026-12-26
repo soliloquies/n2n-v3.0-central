@@ -27,7 +27,7 @@ sed "s/transport=tcp/transport=udp/" "$d/one.conf" > "$d/one-udp.conf"
 sed '/\[edge:two\]/,/\[edge:three\]/{s/enabled=true/enabled=false/;}' "$d/edges.conf" > "$d/disabled"
 printf 'invalid\n' > "$d/invalid"
 printf 'listen=127.0.0.1\nport=%s\nedge-config=%s/edges.conf\nserver-key-file=%s/server.key\nallow-tcp=true\nallow-udp=true\n' "$port" "$d" "$d" > "$d/server.conf"
-"$server" --config "$d/server.conf" --socket "$d/control.sock" &
+(ulimit -n 1024; exec "$server" --config "$d/server.conf" --socket "$d/control.sock") &
 pid=$!
 for i in 1 2 3 4 5; do
     if "$ctl" --socket "$d/control.sock" status; then break; fi
