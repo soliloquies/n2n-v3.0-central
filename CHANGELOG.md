@@ -1,13 +1,14 @@
 # Changelog
 
-## Central 3.0.1 development compatibility follow-up (2026-12-26)
+## Central v3.0-central.1-dev.11 (2026-12-26)
 
 - Preserve strict GCC warnings; explicitly zero-initialize socket structures for legacy GCC.
 - One AMD64 glibc 2.17 build, statically linked pinned OpenSSL 3.5.10, cached dependencies, target userland checks.
 - Pause unrelated upstream and other-platform workflows on central; retain AMD64 security, sanitizer, upstream smoke, TAP and systemd checks.
 - Assemble RPM, DEB and tar.gz from identical binaries; preserve existing configuration and credentials.
 - Add administrator and customer deployment documentation, lifecycle tests and gated development prerelease.
-- Actual CentOS 7 kernel/systemd boot and sustained ISP testing remain manual gates; no production claim.
+- CI 51896415407: all nine jobs PASS, including CentOS 7 booted kernel 3.10/systemd 219 with SELinux Enforcing, native TAP/TCP/UDP/AUTO, authorization revocation, actual systemd service and package reinstall readiness checks.
+- Published Linux AMD64 development prerelease v3.0-central.1-dev.11 with RPM, DEB, tar.gz and SHA256SUMS. Physical target hosts, cross-version rollback, ISP and sustained testing remain manual gates; no Beta or production claim.
 
 ## n2n 2.8 (August 2020)
 

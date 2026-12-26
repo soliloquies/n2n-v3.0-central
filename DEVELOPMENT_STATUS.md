@@ -1,5 +1,22 @@
 # Development status
 
+## Current delivery — v3.0-central.1-dev.11 (2026-12-26)
+
+- Status: **published development prerelease for isolated manual Linux AMD64 testing; not Beta or production.**
+- Release: https://github.com/soliloquies/n2n-v3.0-central/releases/tag/v3.0-central.1-dev.11
+- Tested source: `78c1ecd840477b72c64a70f99ec9597eb54d5439`. CI: https://github.com/soliloquies/n2n-v3.0-central/actions/runs/51896415407 — all 9 jobs including publish PASS.
+- Single release build: pinned static OpenSSL 3.5.10 (cache hit); all 11 ELF objects verified GLIBC <= 2.17 and no dynamic OpenSSL dependency. Same four application binaries in all three packages; release SHA256 checks PASS.
+- CentOS 7, Debian 11 and Debian 12 userland: application version, runtime and crypto checks PASS; Debian 11/12 DEB/tar package lifecycle and unit validation PASS.
+- CentOS 7 booted VM: kernel 3.10.0-1160.80.1.el7.x86_64, systemd 219, SELinux Enforcing; RPM/tar lifecycle, real TCP and UDP systemd service startup, fixed TAP assignment, live ctl status, reload, stop/restart and credential/config preservation after package reinstall PASS. VM evidence: jobs/160449979261; not a physical host result.
+- Native runner: network namespace TCP/UDP/AUTO initial selection, real TAP, ICMP, source guard, authorization revocation, actual systemd units and packaged reinstall PASS (job 160449979243). Sanitizers and upstream smoke PASS. Final readiness check waits for management listener and Edge registration rather than assuming Type=simple startup is synchronous.
+- Published assets: n2n-central-3.0.1-0.dev.11.x86_64.rpm, n2n-central_3.0.1~dev.11_amd64.deb, n2n-central-3.0.1-dev.11-linux-amd64.tar.gz, SHA256SUMS.
+- Manual gates remain: actual target machines (including user's CentOS kernel 3.10.0-1160.119.1.el7), reboot persistence, upgrade/rollback across distinct versions (CI tests reinstall), original n2n coexistence, actual ISP UDP QoS/NAT and multihoming, sustained stability, full A–F acceptance and independent security review. AUTO can recreate TAP and wait for previous session expiry; switching is not guaranteed seamless.
+- See INSTALL.md, docs/deploy-supernode.md, docs/deploy-edge.md, docs/customer-edge.md and docs/linux-amd64-compat.md. Service restart remains administrator-controlled. Paused platforms remain out of scope.
+
+The sections below record historical development steps and earlier CI failures; the current delivery status above supersedes historical pending statements.
+
+## Historical development record
+
 - Stage: 1 — initial implementation; internal source review in progress.
 - Target: v3.0-central.1-beta.1 (not yet available).
 - Base: 3d5a88f969450b10e575b942f02e419d5acd6173.
