@@ -6,6 +6,7 @@
 #define CENTRAL_PATH_MAX 4096u
 #define CENTRAL_RUNTIME_CONFIG_MAX (32u * 1024u)
 #define CENTRAL_HOST_MAX 253u
+#define CENTRAL_INTERFACE_MAX 15u /* Linux IFNAMSIZ minus NUL */
 
 typedef enum { CENTRAL_AUTO, CENTRAL_TCP, CENTRAL_UDP } central_transport_mode;
 typedef enum { CENTRAL_LOG_ERROR, CENTRAL_LOG_WARN, CENTRAL_LOG_INFO, CENTRAL_LOG_DEBUG } central_log_level;
@@ -21,6 +22,7 @@ typedef struct {
     unsigned port;
     char key[CENTRAL_KEY_MAX+1u];
     central_transport_mode transport;
+    char interface[CENTRAL_INTERFACE_MAX+1u];
 } central_edge_config;
 
 /* Parse complete candidate; output is unchanged on failure. Error reason

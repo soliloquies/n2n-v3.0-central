@@ -54,15 +54,21 @@ static int set_addr(int ctl,struct ifreq *ifr,unsigned long req,const uint8_t ip
     memcpy(&a.sin_addr,ip,4);memcpy(&ifr->ifr_addr,&a,sizeof(a));
     return ioctl(ctl,req,ifr)==0;
 }
-static int open_tap(const central_assignment *a) {
+static int open_tap(const central_assignment *a,const char *requested,char actual[IFNAMSIZ]) {
     struct ifreq ifr={0};uint8_t mask[4];
+    char v6path[sizeof("/proc/sys/net/ipv6/conf//disable_ipv6")+IFNAMSIZ];
+    int saved;
     int fd=open("/dev/net/tun",O_RDWR|O_NONBLOCK|O_CLOEXEC),ctl=-1,v6=-1;
     if(fd<0)return -1;
-    strcpy(ifr.ifr_name,"n2nc0");ifr.ifr_flags=(short)(IFF_TAP|IFF_NO_PI|IFF_TUN_EXCL);
+    /* Linux allocates a free name atomically for n2nc%d. For explicit names,
+     * TUN_EXCL rejects even an existing unattached persistent TAP. */
+    strcpy(ifr.ifr_name,!strcmp(requested,"auto")?"n2nc%d":requested);
+    ifr.ifr_flags=(short)(IFF_TAP|IFF_NO_PI|IFF_TUN_EXCL);
     if(ioctl(fd,TUNSETIFF,&ifr))goto fail;
     /* Nonpersistent exclusive TAP: close removes only this instance. */
     ctl=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);if(ctl<0)goto fail;
-    v6=open("/proc/sys/net/ipv6/conf/n2nc0/disable_ipv6",O_WRONLY|O_CLOEXEC);
+    snprintf(v6path,sizeof(v6path),"/proc/sys/net/ipv6/conf/%s/disable_ipv6",ifr.ifr_name);
+    v6=open(v6path,O_WRONLY|O_CLOEXEC);
     if(v6>=0){if(write(v6,"1",1)!=1)goto fail;close(v6);v6=-1;}
     else if(errno!=ENOENT)goto fail;
     ifr.ifr_hwaddr.sa_family=ARPHRD_ETHER;memcpy(ifr.ifr_hwaddr.sa_data,a->mac,6);
@@ -75,14 +81,16 @@ static int open_tap(const central_assignment *a) {
     if(!set_addr(ctl,&ifr,SIOCSIFADDR,a->ip)||!set_addr(ctl,&ifr,SIOCSIFNETMASK,mask)||
        ioctl(ctl,SIOCGIFFLAGS,&ifr))goto fail;
     ifr.ifr_flags|=IFF_UP;if(ioctl(ctl,SIOCSIFFLAGS,&ifr))goto fail;
-    close(ctl);return fd;
+    strcpy(actual,ifr.ifr_name);close(ctl);return fd;
 fail:
+    saved=errno;
     if(v6>=0)close(v6);
     if(ctl>=0)close(ctl);
-    close(fd);return -1;
+    close(fd);errno=saved;return -1;
 }
 typedef struct {
-    int tap,assigned,udp;
+    int tap,assigned,udp,tap_failed;
+    const char *interface;
     central_assignment assignment;
     uint64_t ping,last_pong;
     unsigned samples,losses,consecutive;int pending;
@@ -92,12 +100,17 @@ static int receive(void *arg,const central_message *m) {
     edge_state *e=arg;
     if(!e->assigned) {
         if(!central_wire_decode_assignment(m,&e->assignment))return 0;
-        e->tap=open_tap(&e->assignment);
-        if(e->tap<0){perror("configure exclusive n2nc0 TAP");return 0;}
+        char actual[IFNAMSIZ];
+        e->tap=open_tap(&e->assignment,e->interface,actual);
+        if(e->tap<0){
+            fprintf(stderr,"cannot create/configure exclusive TAP %s (interface may already exist): %s\n",
+                    e->interface,strerror(errno));
+            e->tap_failed=1;return 0;
+        }
         e->assigned=1;e->last_pong=now_sec();
-        fprintf(stderr,"assigned %u.%u.%u.%u/%u community=%s\n",
+        fprintf(stderr,"assigned %u.%u.%u.%u/%u community=%s interface=%s\n",
             e->assignment.ip[0],e->assignment.ip[1],e->assignment.ip[2],e->assignment.ip[3],
-            e->assignment.prefix,e->assignment.community);
+            e->assignment.prefix,e->assignment.community,actual);
         return 1;
     }
     if(e->udp&&m->type==CENTRAL_MSG_ASSIGN) {
@@ -177,7 +190,7 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered) {
     struct sockaddr_in peer={0};
     const central_tls_policy *policy=udp?&cfg->udp:&cfg->tcp;
     int fd=connect_peer(&cfg->config,udp,&peer),r,read_wait=POLLIN,write_wait=0;
-    SSL *ssl=NULL;edge_state e={0}; e.tap=-1; e.udp=udp;
+    SSL *ssl=NULL;edge_state e={0}; e.tap=-1; e.udp=udp; e.interface=cfg->config.interface;
     uint8_t rx[CENTRAL_WIRE_MAX+1],tx[CENTRAL_WIRE_MAX],frame[CENTRAL_WIRE_PAYLOAD+1],kind=0;
     central_wire_stream stream={0};size_t txlen=0;
     recovery probe={0}; probe.fd=-1;uint64_t next_probe=now_sec()+120;
@@ -254,7 +267,7 @@ done:
     probe_close(&probe);
     if(e.tap>=0)close(e.tap);
     if(ssl&&SSL_is_init_finished(ssl)&&!write_wait)(void)SSL_shutdown(ssl);
-    SSL_free(ssl);close(fd);return e.assigned;
+    SSL_free(ssl);close(fd);return e.tap_failed?-1:e.assigned;
 }
 int main(int argc,char **argv) {
     const char *reason;size_t line;unsigned backoff=1;
@@ -262,17 +275,23 @@ int main(int argc,char **argv) {
     if(argc!=3||strcmp(argv[1],"--config")){fprintf(stderr,"usage: n2n-central-edge --config FILE\n");return 1;}
     central_edge_candidate *cfg=central_edge_load(argv[2],&line,&reason);
     if(!cfg){fprintf(stderr,"startup rejected: %s (line %zu)\n",reason,line);return 1;}
-    int udp=cfg->config.transport!=CENTRAL_TCP;
+    if(strcmp(cfg->config.interface,"auto")&&if_nametoindex(cfg->config.interface)) {
+        fprintf(stderr,"TAP interface %s already exists; refusing to start\n",cfg->config.interface);
+        central_edge_candidate_free(cfg);return 2;
+    }
+    int udp=cfg->config.transport!=CENTRAL_TCP,exit_code=0;
     signal(SIGPIPE,SIG_IGN);signal(SIGTERM,sig);signal(SIGINT,sig);
     while(!stopping) {
         fprintf(stderr,"connecting via %s\n",udp?"udp":"tcp");
         int recovered=0;
-        if(run(cfg,udp,&recovered))backoff=1;
+        int result=run(cfg,udp,&recovered);
+        if(result<0){exit_code=2;break;}
+        if(result)backoff=1;
         /* Initial automatic fallback. A new authenticated session still must
          * pass the server's duplicate-session rule. No unauthenticated fallback. */
         if(cfg->config.transport==CENTRAL_AUTO) {if(udp)udp=0;else if(recovered)udp=1;}
         if(!stopping){fprintf(stderr,"disconnected; retry in %u seconds\n",backoff);sleep(backoff);}
         if(backoff<30)backoff=backoff>15?30:backoff*2;
     }
-    central_edge_candidate_free(cfg);return 0;
+    central_edge_candidate_free(cfg);return exit_code;
 }

@@ -88,7 +88,7 @@ static const char *const server_fields[]={
     "allow-edge-to-edge","allow-ipv6","single-session","session-timeout",
     "management-transport","log-level"
 };
-static const char *const edge_fields[]={"server","key","transport"};
+static const char *const edge_fields[]={"server","key","transport","interface"};
 
 static int server_field(central_server_config *s,size_t i,const char *v) {
     switch(i) {
@@ -113,6 +113,15 @@ static int server_field(central_server_config *s,size_t i,const char *v) {
     default:return 0;
     }
 }
+/* Restrict names to safe literal Linux interface names. "auto" is reserved
+ * for kernel-allocated n2nc%d; never accept user-supplied format strings. */
+static int interface_valid(const char *v) {
+    size_t n=strlen(v),i;
+    if(!n||n>CENTRAL_INTERFACE_MAX||!alnum_ascii(v[0])||!strcmp(v,"all")||!strcmp(v,"default")) return 0;
+    for(i=1;i<n;++i)
+        if(!alnum_ascii(v[i])&&v[i]!='_'&&v[i]!='-'&&v[i]!='.') return 0;
+    return 1;
+}
 static int edge_field(central_edge_config *e,size_t i,const char *v) {
     switch(i) {
     case 0:return endpoint(v,e);
@@ -123,6 +132,7 @@ static int edge_field(central_edge_config *e,size_t i,const char *v) {
         else if(!strcmp(v,"udp")) e->transport=CENTRAL_UDP;
         else return 0;
         return 1;
+    case 3:return interface_valid(v)&&copy_printable(e->interface,sizeof(e->interface),v,0);
     default:return 0;
     }
 }
@@ -188,6 +198,7 @@ int central_edge_config_parse(const char *data,size_t len,central_edge_config *o
     central_edge_config e={0};
     int ok;
     if(!out) return 0;
+    memcpy(e.interface,"n2nc0",sizeof("n2nc0"));
     ok=parse(data,len,NULL,&e,line,reason);
     if(ok) *out=e;
     central_secret_clear(&e,sizeof(e));return ok;

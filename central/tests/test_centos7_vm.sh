@@ -6,6 +6,7 @@ set -euo pipefail
 image=$(realpath "$1")
 packages=$(realpath "$2")
 bin=$(realpath "$3")
+previous=$(realpath "$4")
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 cleanup() {
@@ -40,7 +41,8 @@ done
 "${guest[@]}" 'sudo -n true'
 # Send verified packages and scripts over a loopback-only SSH connection.
 # Old OpenSSH lacks SFTP compatibility with modern scp defaults; use tar/stdin.
-mkdir -p "$work/payload/"{packages,bin,tests}
+mkdir -p "$work/payload/"{packages,bin,tests,previous}
+cp "$previous"/*.rpm "$work/payload/previous/"
 cp "$packages"/*.rpm "$packages"/*.deb "$packages"/*.tar.gz "$packages"/SHA256SUMS "$work/payload/packages/"
 cp "$bin"/n2n-central-* "$work/payload/bin/"
 cp "$here"/{test_package_lifecycle,test_systemd}.sh "$work/payload/tests/"
@@ -59,6 +61,15 @@ sh tests/test_package_lifecycle.sh rpm "$PWD/packages" "$PWD/bin"
 rm -rf /etc/n2n-central
 sh tests/test_package_lifecycle.sh tar "$PWD/packages" "$PWD/bin"
 rm -rf /etc/n2n-central
-sh tests/test_systemd.sh "$PWD"/packages/*.rpm
-echo 'CentOS 7 VM: kernel 3.10, booted systemd 219, RPM/tar lifecycle, TCP and UDP Edge services PASS'
+CENTRAL_TEST_REBOOT=1 sh tests/test_systemd.sh "$PWD"/packages/*.rpm "$PWD"/previous/*.rpm
+cat /proc/sys/kernel/random/boot_id > /var/tmp/central-boot-id
+shutdown -r +1
 GUEST
+# Require actual new boot ID and both enabled Edge services registered.
+for i in $(seq 1 90); do
+    kill -0 "$(cat "$work/qemu.pid")"
+    if "${guest[@]}" 'test "$(cat /proc/sys/kernel/random/boot_id)" != "$(cat /var/tmp/central-boot-id)" && sudo -n /usr/local/sbin/n2n-central-ctl status | grep -q "online=2" && ip -4 addr show dev n2nc0 | grep -q 10.77.12.11/24 && ip -4 addr show dev n2nc1 | grep -q 10.77.13.11/24'; then break; fi
+    sleep 5
+done
+"${guest[@]}" 'test "$(cat /proc/sys/kernel/random/boot_id)" != "$(cat /var/tmp/central-boot-id)" && sudo -n systemctl is-active n2n-central-supernode n2n-central-edge@management n2n-central-edge@business && sudo -n /usr/local/sbin/n2n-central-ctl status | grep "online=2" && ip -4 addr show dev n2nc0 | grep 10.77.12.11/24 && ip -4 addr show dev n2nc1 | grep 10.77.13.11/24'
+echo 'CentOS 7 VM: kernel 3.10, actual reboot, dev.11 upgrade, multi-instance systemd services PASS'

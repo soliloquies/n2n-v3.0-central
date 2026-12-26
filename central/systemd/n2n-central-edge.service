@@ -8,6 +8,7 @@ Type=simple
 UMask=0077
 ExecStart=/usr/local/sbin/n2n-central-edge --config /etc/n2n-central/edge.conf
 Restart=on-failure
+RestartPreventExitStatus=2
 RestartSec=3
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes

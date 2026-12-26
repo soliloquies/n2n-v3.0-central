@@ -43,6 +43,15 @@ int main(void) {
     CHECK(central_edge_config_parse(EDGE,strlen(EDGE),&e,&line,&reason));
     CHECK(!strcmp(e.host,"vpn.example.com")&&e.port==57654&&e.transport==CENTRAL_AUTO&&!strcmp(e.key,TOKEN));
     CHECK(central_edge_config_parse(EDGE "transport=udp",strlen(EDGE "transport=udp"),&e,NULL,NULL)&&e.transport==CENTRAL_UDP);
+    CHECK(!strcmp(e.interface,"n2nc0"));
+    CHECK(central_edge_config_parse(EDGE "interface=n2nc1",strlen(EDGE "interface=n2nc1"),&e,NULL,NULL)&&!strcmp(e.interface,"n2nc1"));
+    CHECK(central_edge_config_parse(EDGE "interface=auto",strlen(EDGE "interface=auto"),&e,NULL,NULL)&&!strcmp(e.interface,"auto"));
+    CHECK(central_edge_config_parse(EDGE "interface=tap-foo_1.abcde",strlen(EDGE "interface=tap-foo_1.abcde"),&e,NULL,NULL));
+    bad_edge(EDGE "interface=all");bad_edge(EDGE "interface=default");
+    bad_edge(EDGE "interface=");bad_edge(EDGE "interface=abcdefghijklmnop");
+    bad_edge(EDGE "interface=n2nc%d");bad_edge(EDGE "interface=../lo");
+    bad_edge(EDGE "interface=a/b");bad_edge(EDGE "interface=a:b");bad_edge(EDGE "interface=a b");
+    bad_edge(EDGE "interface=n2nc0\ninterface=n2nc1");
     bad_edge("server=vpn.example.com:1234");bad_edge("key=" TOKEN);
     bad_edge("server=-vpn.example.com:1234\nkey=" TOKEN);
     bad_edge("server=vpn..example.com:1234\nkey=" TOKEN);

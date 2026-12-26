@@ -3,3 +3,6 @@
 server=vpn.example.com:57654
 key=<EDGE_ENROLLMENT_KEY>
 transport=auto
+
+# Optional: explicit TAP name (default n2nc0), or auto for a free n2ncN.
+# interface=n2nc0

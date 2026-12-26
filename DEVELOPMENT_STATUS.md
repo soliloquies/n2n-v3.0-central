@@ -1,5 +1,13 @@
 # Development status
 
+## dev.12 candidate — 2026-12-26
+
+- Based on published dev.11 and central HEAD 0babd0eec051ed2699ff3b16c6d956f79fde435a.
+- Edge-only TAP name config (n2nc0 default, explicit name, auto), kernel-exclusive creation, fatal TAP conflict, per-instance systemd/config and package lifecycle. No Supernode or protocol changes.
+- Expanded existing native real TAP test to concurrent same-host different Community, actual AUTO fallback/recovery and cross-Community ARP denial. Expanded native and CentOS 7 booted systemd tests for two template services, all modes, independent stop/restart, collisions, auto names, revocation, enabled links, distinct dev.11 to dev.12 RPM/DEB upgrade, reinstall and removal, plus reboot persistence in the CentOS VM.
+- Local strict GCC compilation of four applications and seven test binaries, guard/authz/wire/config/TLS/DTLS/keygen/startup PASS; no local TAP or real systemd environment. GitHub CI pending, no dev.12 release claim until gates pass. Auto TAP name may change after reconnect; host routing is not segregated.
+- Prior published dev.11 status below remains authoritative until new release succeeds.
+
 ## Current delivery — v3.0-central.1-dev.11 (2026-12-26)
 
 - Status: **published development prerelease for isolated manual Linux AMD64 testing; not Beta or production.**

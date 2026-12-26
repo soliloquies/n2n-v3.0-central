@@ -41,21 +41,26 @@ runuser -u n2n-central -- /usr/local/sbin/n2n-central-keygen --init-server /tmp/
 install -m 0600 -o n2n-central -g n2n-central /tmp/test-server.key /etc/n2n-central/server.key
 rm -f /tmp/test-server.key
 printf 'retained test config\n' > /etc/n2n-central/edge.conf
-(cd /etc/n2n-central && sha256sum server.key edge.conf > /tmp/config-checksums)
-stat -c "%a %u %g %n" /etc/n2n-central/server.key /etc/n2n-central/edge.conf > /tmp/config-modes
+printf 'retained instance config\n' > /etc/n2n-central/edges/management.conf
+(cd /etc/n2n-central && sha256sum server.key edge.conf edges/management.conf > /tmp/config-checksums)
+stat -c "%a %u %g %n" /etc/n2n-central/server.key /etc/n2n-central/edge.conf /etc/n2n-central/edges/management.conf > /tmp/config-modes
 install_pkg "$pkg"
 (cd /etc/n2n-central && sha256sum -c /tmp/config-checksums)
-stat -c "%a %u %g %n" /etc/n2n-central/server.key /etc/n2n-central/edge.conf | cmp /tmp/config-modes -
+stat -c "%a %u %g %n" /etc/n2n-central/server.key /etc/n2n-central/edge.conf /etc/n2n-central/edges/management.conf | cmp /tmp/config-modes -
 for name in edge supernode ctl keygen; do cmp "$bin/n2n-central-$name" "/usr/local/sbin/n2n-central-$name"; done
 dir=/usr/lib/systemd/system
 systemctl --version
-if ! systemd-analyze verify "$dir/n2n-central-supernode.service" "$dir/n2n-central-edge.service" > /tmp/unit-verify.log 2>&1; then
+test -f "$dir/n2n-central-edge@.service"
+cp "$dir/n2n-central-edge@.service" /tmp/n2n-central-edge@verify.service
+if ! systemd-analyze verify "$dir/n2n-central-supernode.service" "$dir/n2n-central-edge.service" /tmp/n2n-central-edge@verify.service > /tmp/unit-verify.log 2>&1; then
     cat /tmp/unit-verify.log; exit 1
 fi
 cat /tmp/unit-verify.log
 if grep -Ei "Unknown (lvalue|key|section)|Failed to parse" /tmp/unit-verify.log; then exit 1; fi
+rm -f /tmp/n2n-central-edge@verify.service
 remove_pkg
+test ! -e "$dir/n2n-central-edge@.service"
 (cd /etc/n2n-central && sha256sum -c /tmp/config-checksums)
-stat -c "%a %u %g %n" /etc/n2n-central/server.key /etc/n2n-central/edge.conf | cmp /tmp/config-modes -
+stat -c "%a %u %g %n" /etc/n2n-central/server.key /etc/n2n-central/edge.conf /etc/n2n-central/edges/management.conf | cmp /tmp/config-modes -
 for name in edge supernode ctl keygen; do test ! -e "/usr/local/sbin/n2n-central-$name"; done
 echo "$format lifecycle, binary identity, configuration retention and unit verification PASS"

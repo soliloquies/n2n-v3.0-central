@@ -4,7 +4,7 @@ set -euo pipefail
 bin=$(realpath "$1")
 out=$(realpath -m "$2")
 here=$(cd "$(dirname "$0")" && pwd)
-run=${GITHUB_RUN_NUMBER:?}
+run=${CENTRAL_DEV_NUMBER:-${GITHUB_RUN_NUMBER:?}}
 [[ "$run" =~ ^[0-9]+$ ]]
 mkdir -p "$out"
 work=$(mktemp -d)

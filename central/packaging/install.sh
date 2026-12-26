@@ -15,10 +15,14 @@ case "${1:-}" in
     sha256sum -c SHA256SUMS
     sh setup.sh
     if [ -d /run/systemd/system ]; then
-        for name in edge supernode; do
-            if systemctl is-active --quiet "n2n-central-$name"; then
-                echo "Stop n2n-central-$name before changing binaries" >&2; exit 1
-            fi
+        units=$(systemctl list-units --all --type=service --no-legend --no-pager)
+        instances=$(printf '%s\n' "$units" | awk '$1 ~ /^n2n-central-edge@.+[.]service$/ {print $1}')
+        for unit in $instances n2n-central-edge.service n2n-central-supernode.service; do
+            state=$(systemctl show -p ActiveState "$unit")
+            case "$state" in
+                ActiveState=inactive|ActiveState=failed) ;;
+                *) echo "Stop $unit before changing binaries" >&2; exit 1 ;;
+            esac
         done
     fi
     install -d /usr/local/sbin /usr/lib/systemd/system /usr/share/doc/n2n-central
@@ -28,7 +32,7 @@ case "${1:-}" in
         install -m 0755 "n2n-central-$name" "$tmp"
         mv -f "$tmp" "$dst"
     done
-    for unit in n2n-central-edge.service n2n-central-supernode.service; do
+    for unit in n2n-central-edge.service n2n-central-edge@.service n2n-central-supernode.service; do
         install -m 0644 "$unit" "/usr/lib/systemd/system/$unit"
     done
     for file in *.example *.md COPYING OPENSSL-LICENSE.txt BUILD-INFO.txt; do
@@ -39,7 +43,7 @@ case "${1:-}" in
  uninstall)
     sh stop.sh
     for name in edge supernode ctl keygen; do rm -f "/usr/local/sbin/n2n-central-$name"; done
-    for name in edge supernode; do rm -f "/usr/lib/systemd/system/n2n-central-$name.service"; done
+    for unit in n2n-central-edge.service n2n-central-edge@.service n2n-central-supernode.service; do rm -f "/usr/lib/systemd/system/$unit"; done
     for file in *.example *.md COPYING OPENSSL-LICENSE.txt BUILD-INFO.txt; do
         rm -f "/usr/share/doc/n2n-central/$file"
     done
