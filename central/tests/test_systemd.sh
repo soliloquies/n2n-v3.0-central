@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Root-only disposable systemd CI runner. Use the actual packaged units.
 set -eu
-pkg=$1
+pkg=$(realpath "$1")
 case "$pkg" in
     *.rpm) install_pkg() { rpm -Uvh --replacepkgs "$pkg"; }; remove_pkg() { rpm -e n2n-central; } ;;
     *.deb) install_pkg() { dpkg -i "$pkg"; }; remove_pkg() { dpkg -r n2n-central; } ;;
