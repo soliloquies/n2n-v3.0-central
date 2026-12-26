@@ -1,0 +1,68 @@
+name: Central foundation checks (not release builds)
+on:
+  push:
+    branches: [central]
+  pull_request:
+    branches: [central]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    name: Guard / linux-${{ matrix.arch }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            cc: gcc
+            packages: gcc
+            runner: ''
+          - arch: i686
+            cc: i686-linux-gnu-gcc
+            packages: gcc-i686-linux-gnu qemu-user
+            runner: qemu-i386 -L /usr/i686-linux-gnu
+          - arch: arm64
+            cc: aarch64-linux-gnu-gcc
+            packages: gcc-aarch64-linux-gnu qemu-user
+            runner: qemu-aarch64 -L /usr/aarch64-linux-gnu
+          - arch: armv7
+            cc: arm-linux-gnueabihf-gcc
+            packages: gcc-arm-linux-gnueabihf qemu-user
+            runner: qemu-arm -L /usr/arm-linux-gnueabihf
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ${{ matrix.packages }}
+      - run: |
+          ${{ matrix.cc }} --version
+          ${{ matrix.cc }} -std=c99 -Wall -Wextra -Werror -pedantic -O2 -Icentral/include central/src/central_guard.c central/tests/test_guard.c -o test-central-guard
+          file test-central-guard
+          ${{ matrix.runner }} ./test-central-guard
+  macos:
+    name: Guard / macos-arm64
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          test "$(uname -m)" = arm64
+          clang --version
+          clang -std=c99 -Wall -Wextra -Werror -pedantic -O2 -Icentral/include central/src/central_guard.c central/tests/test_guard.c -o test-central-guard
+          ./test-central-guard
+  windows:
+    name: Guard / windows-x64
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cmake -S central -B central-build -A x64
+          cmake --build central-build --config Release
+          ctest --test-dir central-build -C Release --output-on-failure
+  sanitizers:
+    name: Guard / ASan and UBSan
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          gcc -std=c99 -Wall -Wextra -Werror -pedantic -g -fsanitize=address,undefined -fno-omit-frame-pointer -Icentral/include central/src/central_guard.c central/tests/test_guard.c -o test-central-guard
+          ./test-central-guard
