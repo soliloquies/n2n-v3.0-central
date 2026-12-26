@@ -79,33 +79,56 @@ jobs:
           mkdir compat-output
           tar -xzf compatibility-build.tar.gz -C compat-output
           docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/compat-output:/out:ro" "${{ matrix.image }}" sh /src/central/tests/test_linux_compat_userland.sh /out/bin /out/test-bin /src
-      - name: Native package and tar lifecycle plus unit verification
+      - name: Debian package and tar lifecycle plus unit verification
+        if: matrix.package == 'deb'
         run: |
           docker run --rm -v "$PWD:/src:ro" "${{ matrix.image }}" sh -ec '
-            if [ "${{ matrix.package }}" = rpm ]; then
-              mkdir -p /tmp/central-vault
-              printf "[central-vault]\nname=CentOS 7 archive\nbaseurl=https://vault.centos.org/7.9.2009/os/x86_64/\nenabled=1\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-7\n" > /tmp/central-vault/vault.repo
-              yum -y --setopt=reposdir=/tmp/central-vault install systemd shadow-utils util-linux
+            apt-get update
+            if [ "${{ matrix.image }}" = debian:bullseye-slim ]; then
+              # Exercise the signed Debian 11 point-release baseline in this disposable
+              # container; the obsolete security-pool objects currently return 404.
+              apt-get -t bullseye install -y --no-install-recommends systemd passwd util-linux
             else
-              # Alternate official security endpoint; refresh indexes without a stale CDN cache.
-              if [ -f /etc/apt/sources.list ]; then
-                sed -i "s|http://deb.debian.org/debian-security|http://security.debian.org/debian-security|g" /etc/apt/sources.list
-              fi
-              for attempt in 1 2 3; do
-                rm -rf /var/lib/apt/lists/*
-                if apt-get -o Acquire::http::No-Cache=true -o Acquire::Retries=3 update &&
-                   apt-get -o Acquire::http::No-Cache=true -o Acquire::Retries=3 install -y --no-install-recommends systemd passwd util-linux; then
-                  break
-                fi
-                [ "$attempt" -lt 3 ] || exit 1
-                sleep 5
-              done
+              apt-get install -y --no-install-recommends systemd passwd util-linux
             fi
-            sh /src/central/tests/test_package_lifecycle.sh "${{ matrix.package }}" /src/packages /src/compat-output/bin
-            # Use a fresh config directory only inside this disposable container.
+            sh /src/central/tests/test_package_lifecycle.sh deb /src/packages /src/compat-output/bin
             rm -rf /etc/n2n-central
             sh /src/central/tests/test_package_lifecycle.sh tar /src/packages /src/compat-output/bin
           '
+  centos7-vm:
+    # CentOS 7 systemd 219 cannot initialize on the hosted runner's cgroup v2
+    # even for offline verification. Move the RPM/tar lifecycle and unit gate
+    # to a booted 3.10 kernel VM, not a skipped or weakened check.
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: compatibility-build-internal
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-candidate-unverified
+          path: packages
+      - uses: actions/cache@v4
+        with:
+          path: vm-cache
+          key: centos7-genericcloud-2211-8540fcfb73b41d2322644b7c4301b52cb1753c6daf9539866214d725870db673
+      - name: Verify official CentOS 7 image
+        run: |
+          mkdir -p vm-cache compat-output
+          tar -xzf compatibility-build.tar.gz -C compat-output
+          if [ ! -f vm-cache/centos7.qcow2 ]; then
+            curl --fail --location --retry 3 -o vm-cache/centos7.qcow2 https://cloud.centos.org/centos/7/images/CentOS-7-x86_64-GenericCloud-2211.qcow2c
+          fi
+          echo '8540fcfb73b41d2322644b7c4301b52cb1753c6daf9539866214d725870db673  vm-cache/centos7.qcow2' | sha256sum -c -
+      - name: Boot isolated CentOS 7 VM, verify RPM/tar lifecycle and real systemd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils
+          if [ -e /dev/kvm ]; then sudo chown "$(id -u):$(id -g)" /dev/kvm; fi
+          bash central/tests/test_centos7_vm.sh vm-cache/centos7.qcow2 packages compat-output/bin
   native:
     needs: build
     runs-on: ubuntu-24.04
@@ -148,7 +171,7 @@ jobs:
           ./configure
           make test
   publish:
-    needs: [build, userland, native, sanitizers, upstream-smoke]
+    needs: [build, userland, centos7-vm, native, sanitizers, upstream-smoke]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/central'
     permissions:
       contents: write
@@ -161,6 +184,6 @@ jobs:
       - run: |
           (cd packages && sha256sum -c SHA256SUMS)
           tag="v3.0-central.1-dev.$GITHUB_RUN_NUMBER"
-          gh release create "$tag" packages/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$tag (Linux AMD64 test only)" --notes "Validated automated checks for CentOS 7, Debian 11/12 userland, plus real TAP/systemd on the GitHub runner kernel. Actual CentOS 7 kernel 3.10/systemd 219 boot and ISP testing remain required; not Beta or production. See DEVELOPMENT_STATUS.md and deployment guides. Commit: $GITHUB_SHA. CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh release create "$tag" packages/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$tag (Linux AMD64 test only)" --notes "Validated automated checks for CentOS 7, Debian 11/12 userland, CentOS 7 VM kernel 3.10/systemd 219 service and lifecycle checks, plus TAP/AUTO on the GitHub runner kernel. Physical system and ISP testing remain required; not Beta or production. See DEVELOPMENT_STATUS.md and deployment guides. Commit: $GITHUB_SHA. CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
         env:
           GH_TOKEN: ${{ github.token }}
