@@ -1,120 +1,127 @@
-[![Build Status](https://travis-ci.org/ntop/n2n.png?branch=dev)](https://travis-ci.org/ntop/n2n)
+# n2n-v3.0-central
 
+基于 [ntop/n2n](https://github.com/ntop/n2n) 3.0-stable 定制的中心化虚拟网络。Supernode 统一管理 Edge 身份、固定虚拟地址和 Community，并转发节点之间的流量。
 
-# n2n
+> **当前状态：Long-term Testing。** [v3.0-central.1-dev.12](https://github.com/soliloquies/n2n-v3.0-central/releases/tag/v3.0-central.1-dev.12) 是正式版前的 Linux x86-64 预发布测试基线，尚非 Beta 或生产稳定版。实机、真实 ISP 网络及长期稳定性仍需验证。详见 [开发状态](DEVELOPMENT_STATUS.md)。
 
-n2n is a light VPN software which makes it easy to create virtual networks bypassing intermediate firewalls.
+## 架构与工作方式
 
-In order to start using n2n, two elements are required:
-
-- A _supernode_: it allows edge nodes to announce and discover other nodes. It must have a port publicly accessible on internet.
-- _edge_ nodes: the nodes which will be a part of the virtual networks
-
-A virtual network shared between multiple edge nodes in n2n is called a _community_. A single supernode can relay multiple communities and a single computer can be part of multiple communities at the same time. An encryption key can be used by the edge nodes to encrypt the packets within their community.
-
-n2n tries to establish a direct peer-to-peer connection via udp between the edge nodes when possible. When this is not possible (usually due to special NAT devices), the supernode is also used to relay the packets.
-
-
-## Quick Setup
-
-Some Linux distributions already provide n2n as a package so a simple `sudo apt install n2n` will do the work. Alternatively, up-to-date packages for most distributions are available on [ntop repositories](http://packages.ntop.org/).
-
-On host1 run:
-
-```sh
-$ sudo edge -c mynetwork -k mysecretpass -a 192.168.100.1 -f -l supernode.ntop.org:7777
+```mermaid
+flowchart TB
+    S["Supernode：认证、授权、地址分配与转发"]
+    A["Edge A：固定虚拟 IP"]
+    B["Edge B：固定虚拟 IP"]
+    C["Edge C：独立 Community"]
+    A <-->|"TCP / UDP"| S
+    B <-->|"TCP / UDP"| S
+    C <-->|"TCP / UDP"| S
 ```
 
-On host2 run:
+- **中心化转发**：Edge 不建立 P2P 直连；合法的 Edge 间 VPN 流量经 Supernode 转发。传输链路由 Supernode 解密检查并重新加密，并非 Edge 到 Edge 的端到端加密。
+- **统一授权**：每个 Edge 使用独立私有 enrollment key；服务端绑定并分配虚拟 IP、MAC、子网和 Community。不同 Community 在 Supernode 上隔离。
+- **传输模式**：支持 `tcp`、`udp` 和 `auto`；AUTO 优先 UDP，必要时切换 TCP，条件允许时尝试恢复。切换可能重建 TAP，不保证无中断。
+- **单机多实例**：一台 Linux 主机可运行多个 Edge，使用独立 key、配置和 TAP 接口，连接不同 Community 或 Supernode。宿主机网络栈不因此自动获得 VRF 或网络命名空间隔离。
+- **Supernode 不占虚拟 IP**：如服务器本机也需要加入虚拟网，应另运行一个 Edge 并使用独立 key。
+- **运行隔离**：程序、配置和服务使用 `n2n-central-*` 命名；不要把上游原版 `edge`、`supernode` 的参数或公用服务器用于 Central。
 
-```sh
-$ sudo edge -c mynetwork -k mysecretpass -a 192.168.100.2 -f -l supernode.ntop.org:7777
+## 当前支持与下载
+
+本轮构建面向 **CentOS 7、Debian 11/12 x86-64**。发布页提供 RPM、DEB、tar.gz 和 `SHA256SUMS`；其他平台暂不属于本轮交付范围。
+
+- [下载 dev.12 测试版及 SHA256SUMS](https://github.com/soliloquies/n2n-v3.0-central/releases/tag/v3.0-central.1-dev.12)
+- [安装入口](INSTALL.md) · [兼容性及验证范围](docs/linux-amd64-compat.md) · [当前测试进度](DEVELOPMENT_STATUS.md)
+
+CentOS 7 的旧内核/systemd 已在虚拟机测试；Debian 11/12 的用户态测试不等同于实机启动验证。部署前请在隔离环境验证，并保留回滚方案。
+
+## 文档目录
+
+| 文档 | 内容 |
+| --- | --- |
+| [Supernode 部署手册](docs/deploy-supernode.md) | 服务端安装、签发授权、防火墙、管理及回滚 |
+| [Edge 部署手册](docs/deploy-edge.md) | 客户端配置、单机多实例、升级和排障 |
+| [客户端接入说明](docs/customer-edge.md) | 发给使用者的安装与接入步骤 |
+| [安装入口](INSTALL.md) | 安装包和手册索引 |
+| [配置说明](docs/configuration.md) | 配置项及约束 |
+| [Linux 兼容性](docs/linux-amd64-compat.md) | 系统兼容性及测试限制 |
+| [Linux 开发测试](docs/linux-development-test.md) | 开发和测试说明 |
+| [安全与认证设计](docs/central-crypto.md) · [通信协议](docs/central-wire.md) | 技术设计 |
+| [开发计划](DEVELOPMENT.md) · [开发状态](DEVELOPMENT_STATUS.md) | 需求基线、测试结果及后续工作 |
+
+## 使用示例
+
+以下为配置结构示例，完整安装、密钥签发和权限设置请按上面的部署手册操作。先下载匹配系统的发布包并验证 SHA256；不要使用原版 n2n 安装包。
+
+### 1. Supernode 授权两个 Edge
+
+在 `/etc/n2n-central/edges.conf` 中配置一个 Community。每个 `key` 使用对应 Edge 的完整 **公开 grant**，不是客户端私有 token：
+
+```ini
+[community:PrivateVPN]
+subnet=10.10.11.0/24
+
+[edge:customer01]
+community=PrivateVPN
+ip=10.10.11.11
+key=<CUSTOMER01_PUBLIC_GRANT>
+enabled=true
+
+[edge:customer02]
+community=PrivateVPN
+ip=10.10.11.12
+key=<CUSTOMER02_PUBLIC_GRANT>
+enabled=true
 ```
 
-Now the two hosts can ping each other.
+使用现有服务器身份为每个 Edge 单独签发 grant 和私有 token；仅首次部署时初始化服务器身份。不要覆盖已有 `server.key`，不要分享服务器私钥或 Edge 私有 token。服务监听、文件权限、防火墙和首次签发流程见 [Supernode 手册](docs/deploy-supernode.md)。
 
-**IMPORTANT** It is strongly advised to choose a custom community name (`-c`) and a secret encryption key (`-k`) in order to prevent other users from connecting to your computer. For the privacy of your data sent and to reduce the server load of `supernode.ntop.org`, it is also suggested to set up a custom supernode as explained below.
+### 2. Edge 接入
 
+在 Edge 主机的 `/etc/n2n-central/edge.conf` 中填写管理员提供的服务器和专属私有 token：
 
-## Setting up a Custom Supernode
-
-You can create your own infrastructure by setting up a supernode on a public server (e.g. a VPS). You just need to open a single port (1234 in the example below) on your firewall (usually `iptables`).
-
-1. Install the n2n package
-2. Edit `/etc/n2n/supernode.conf` and add the following:
-   ```
-   -p=1234
-   ```
-3. Start the supernode service with `sudo systemctl start supernode`
-4. Optionally enable supernode start on boot: `sudo systemctl enable supernode`
-
-Now the supernode service should be up and running on port 1234. On your edge nodes you can now specify `-l your_supernode_ip:1234` to use it. All the edge nodes must use the same supernode.
-
-
-## Manual Compilation
-
-On Linux, compilation from source is straight forward:
-
-```sh
-./autogen.sh
-./configure
-make
-
-# optionally install
-make install
+```ini
+server=vpn.example.com:57654
+key=<COMPLETE_PRIVATE_NCE1_TOKEN>
+transport=auto
 ```
 
-Some parts of the code significantly benefit from compiler optimizations and platform features such as NEON, SSE and AVX. To enable, use `./configure CFLAGS="-O3 -march=native"` for configuration instead of `./configure`.
+配置文件应为 `root:root`、权限 `0600`；使用编辑器填写，避免将真实 token 写入 shell 历史、日志或工单。客户端无需填写虚拟 IP、MAC 或 Community。按需选择 `tcp`、`udp` 或 `auto`。
 
-For Windows, MacOS and general building options, please check out [Building documentation](doc/Building.md) for compilation and running.
+```bash
+systemctl enable n2n-central-edge
+systemctl start n2n-central-edge
+systemctl status n2n-central-edge
+ip -4 addr show dev n2nc0
+# 将地址替换为同一 Community 中另一在线 Edge 的授权 IP
+ping -c 3 10.10.11.12
+```
 
-**IMPORTANT** It is generally recommended to use the [latest stable release](https://github.com/ntop/n2n/releases). Please note that the current _dev_ branch usually is not guaranteed to be backward compatible neither with the latest stable release nor with previous _dev_ states. On the other hand, if you dare to try bleeding edge features, you are encouraged to compile from _dev_ – just keep track of sometimes rapidly occuring changes. Feedback in the _Issues_ section is appreciated.
+确保服务器和客户端防火墙允许所选传输及所需的虚拟网业务。多实例配置示例和接口命名规则见 [Edge 手册](docs/deploy-edge.md#单机多-edgedev12)。
 
+## 常用维护命令
 
-## Security Considerations
+以下命令在对应主机以 root 执行；管理命令通过 Supernode 本地管理 socket 使用。
 
-When payload encryption is enabled (provide a key using `-k`), the supernode will not be able to decrypt
-the traffic exchanged between two edge nodes but it will know that edge A is talking with edge B.
+| 位置 | 命令 | 作用 |
+| --- | --- | --- |
+| Supernode | `n2n-central-ctl status` | 服务状态 |
+| Supernode | `n2n-central-ctl list` | 列出 Edge 及连接状态 |
+| Supernode | `n2n-central-ctl show customer01` | 查看指定 Edge |
+| Supernode | `n2n-central-ctl statistics` | 查看统计信息 |
+| Supernode | `n2n-central-ctl reload` | 重载授权配置 |
+| Supernode | `n2n-central-ctl disconnect customer01` | 临时断开；客户端可能自动重连 |
+| Supernode | `journalctl -u n2n-central-supernode -n 100 --no-pager` | 查看服务日志 |
+| Edge | `journalctl -u n2n-central-edge -n 100 --no-pager` | 查看单实例日志 |
+| Edge | `systemctl restart n2n-central-edge` | 重启单实例 |
+| Edge | `ip -4 addr show dev n2nc0` | 查看虚拟接口地址 |
+| 多实例 Edge | `systemctl status n2n-central-edge@management` | 查看指定实例 |
+| 多实例 Edge | `journalctl -u n2n-central-edge@management -n 100 --no-pager` | 查看指定实例日志 |
 
-The choice of encryption schemes that can be applied to payload has recently been enhanced. Please have
-a look at [Crypto description](doc/Crypto.md) for a quick comparison chart to help make a choice. n2n edge nodes use 
-AES encryption by default. Other ciphers can be chosen using the `-A_` option.
+修改 `edges.conf` 后需重载；永久撤销应禁用或删除授权并重载，而不是仅执行 disconnect。更改监听地址、传输许可或服务器身份需重启 Supernode；修改 Edge 配置需重启相应 Edge。升级和回滚前备份配置、密钥与旧安装包，详细步骤见部署手册。
 
-A benchmark of the encryption methods is available when compiled from source with `tools/n2n-benchmark`.
+## 分支与上游
 
-The header which contains some metadata like the virtual MAC address of the edge nodes, their IP address, their real 
-hostname and the community name optionally can be encrypted applying `-H` on the edges.
+- `main`：当前长期测试基线；`central`：Central 开发分支。
+- `3.0-stable`：本项目的上游基础分支；`dev` 及原有历史保留。
+- 项目基于 [ntop/n2n](https://github.com/ntop/n2n) Fork，保留原项目版权与许可；原版资料仍可在 [doc/](doc/) 中查阅。Central 使用方式以本首页和 `docs/` 为准。
 
-
-## Advanced Configuration
-
-More information about communities, support for multiple supernodes, routing, traffic restrictions and on how to run an edge as 
-a service is available in the [more detailed documentation](doc/Advanced.md).
-
-
-## Contribution
-
-You can contribute to n2n in various ways:
-
-- Update an [open issue](https://github.com/ntop/n2n/issues) or create a new one with detailed information
-- Propose new features
-- Improve the documentation
-- Provide pull requests with enhancements
-
-For details about the internals of n2n check out the [Hacking guide](https://github.com/ntop/n2n/blob/dev/doc/Hacking.md).
-
-
-## Further Readings and Related Projects
-
-Answers to frequently asked questions can be found in our [FAQ document](https://github.com/ntop/n2n/blob/dev/doc/Faq.md).
-
-Here is a list of third-party projects connected to this repository:
-
-- Collection of pre-built binaries for Windows: [lucktu](https://github.com/lucktu/n2n)
-- n2n for Android: [hin2n](https://github.com/switch-iot/hin2n)
-- Docker images: [Docker Hub](https://hub.docker.com/r/supermock/supernode/)
-- Go bindings, management daemons and CLIs for n2n edges and supernodes, Docker, Kubernetes & Helm Charts: [pojntfx/gon2n](https://pojntfx.github.io/gon2n/)
-
----
-
-(C) 2007-2021 - ntop.org and contributors
+(C) 2007–2021 ntop.org and contributors; Central modifications retain the repository's applicable license.
