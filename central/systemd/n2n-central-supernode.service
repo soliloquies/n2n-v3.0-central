@@ -1,0 +1,23 @@
+[Unit]
+Description=n2n Central Supernode (development)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=n2n-central
+Group=n2n-central
+RuntimeDirectory=n2n-central
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/sbin/n2n-central-supernode --config /etc/n2n-central/supernode.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

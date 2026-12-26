@@ -70,3 +70,23 @@ if(CENTRAL_WITH_CRYPTO)
     endif()
   endforeach()
 endif()
+
+# Linux-only application integration. Other platforms remain component builds.
+if(CENTRAL_WITH_CRYPTO AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  foreach(app edge supernode ctl)
+    add_executable(n2n-central-${app} src/linux_${app}.c)
+    target_link_libraries(n2n-central-${app} PRIVATE central_tls)
+    target_compile_options(n2n-central-${app} PRIVATE -Wall -Wextra -Werror -pedantic)
+    target_compile_definitions(n2n-central-${app} PRIVATE
+      CENTRAL_GIT_COMMIT="${CENTRAL_GIT_COMMIT}" CENTRAL_BUILD_DATE="${CENTRAL_BUILD_DATE}")
+  endforeach()
+endif()
+if(CENTRAL_WITH_CRYPTO AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(test-central-linux-live tests/test_linux_live.c)
+  target_link_libraries(test-central-linux-live PRIVATE central_tls)
+  target_compile_options(test-central-linux-live PRIVATE -Wall -Wextra -Werror -pedantic)
+  add_test(NAME central-linux-live COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_linux_live.sh"
+    "$<TARGET_FILE:n2n-central-keygen>" "$<TARGET_FILE:n2n-central-supernode>"
+    "$<TARGET_FILE:n2n-central-ctl>" "$<TARGET_FILE:test-central-linux-live>")
+  set_tests_properties(central-linux-live PROPERTIES TIMEOUT 45)
+endif()

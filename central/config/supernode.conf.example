@@ -1,4 +1,4 @@
-# Development configuration; not a deployable VPN yet.
+# Linux development-test configuration; not a production release.
 listen=0.0.0.0
 port=57654
 edge-config=/etc/n2n-central/edges.conf

@@ -1,0 +1,21 @@
+[Unit]
+Description=n2n Central Edge (development)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=/usr/local/sbin/n2n-central-edge --config /etc/n2n-central/edge.conf
+Restart=on-failure
+RestartSec=3
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+# Linux Edge disables IPv6 on its own nonpersistent TAP before link-up.
+ReadWritePaths=/proc/sys/net/ipv6/conf
+
+[Install]
+WantedBy=multi-user.target

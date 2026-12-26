@@ -39,3 +39,43 @@
 2. Implement Windows ACL, trusted runtime service directories, live reload (including explicit socket/identity-change policy) and active-session closure, isolated runtime entrypoints and paths. POSIX candidate loaders are implemented but not yet connected to live runtime.
 3. Implement live nonblocking authenticated TCP/UDP channel lifecycle, registration framing, DTLS cookies, timeouts and sole guarded data path, including TUN/TAP translation and revocation.
 4. Implement TCP/UDP/AUTO, management, platform adapters and packaging, full build/test/release workflows and mandatory acceptance tests.
+
+## 2026-12-26 — Linux live runtime integration (development, not Beta)
+
+This supersedes the earlier statements that runtime entrypoints and live sockets
+are unimplemented. Stage 1 remains open; frozen DEVELOPMENT.md is unchanged.
+
+- Linux Edge/Supernode/ctl executable targets added (alongside keygen), isolated
+  names, version metadata and CMake build entries. Supernode operates entirely
+  in userspace without virtual interface. Edge uses exclusive nonpersistent TAP
+  n2nc0, assigned IPv4/MAC/subnet, MTU 1200 and no default route/DNS changes.
+- TCP TLS 1.3 and UDP DTLS 1.2 socket lifecycle, DTLS address cookie and connected
+  per-peer socket, authenticated registration, single active data session across
+  transports, bounded queue, keepalive, timeout, guard-only relay and on-send
+  generation check. Failed handshake/registration capped at 64 concurrent peers.
+- AUTO UDP-first, initial failure/observed loss fallback, conservative recovery
+  probe (separate non-data DTLS channel), cooldown and reconnect. Switches
+  recreate TAP and cannot forcibly replace an independently active session.
+- Unix-domain socket with private directory and SO_PEERCRED, ctl status/list/
+  show/disconnect/reload/statistics, atomic candidate reload with immediate
+  revocation, no listener/identity replacement without restart. Per-live-peer
+  RX/TX and violations, aggregate guard and queue counters.
+- Added development systemd examples, Linux test guide, real-socket regression,
+  root-only isolated network namespace TAP/AUTO test, and gated four-architecture
+  Linux artifact workflow. Artifacts are development only, not beta.1.
+- Local strict GCC Linux amd64 + OpenSSL 3.5.10: all four application executables
+  compile. Existing guard/authz/wire/config/TLS/DTLS/session/keygen/startup checks
+  PASS. Local mixed TCP/DTLS real-socket tests used a temporary source copy
+  omitting only the mandatory Unix management listener (sandbox prohibits
+  AF_UNIX); SIGHUP exercised valid/invalid reload. Production CMake test
+  includes the actual ctl and socket. See next update for CI results.
+- Actual TAP and management socket tests: NOT TESTED locally (no /dev/net/tun;
+  AF_UNIX denied). CMake not installed locally. Network namespace CI and
+  architecture artifact builds pending. No physical non-amd64 tests, no
+  Debian 11 package, no installation/upgrade/uninstall verification. AUTO
+  blackhole/recovery, NAT mobility, queue pressure, real TAP, service files,
+  management authorization and sustained use require CI/isolated host tests.
+- Security review: DTLS multihomed wildcard behavior, handshake DoS limits,
+  replay accounting, preservation of TAP during switch, timeout/migration,
+  full observability (RTT/loss/switch counters), and full A–F acceptance remain
+  open. No production deployment or formal Beta tag.

@@ -1,0 +1,61 @@
+name: Central Linux runtime (development)
+on:
+  push:
+    branches: [central]
+    paths: ['central/**', '.github/workflows/central-linux-runtime.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-network:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libssl-dev iproute2 iputils-ping iptables
+          cmake -S central -B central-build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCENTRAL_GIT_COMMIT="$GITHUB_SHA"
+          cmake --build central-build -j2
+          ctest --test-dir central-build --output-on-failure
+      - run: |
+          sudo modprobe tun || test -c /dev/net/tun
+          sudo sh central/tests/test_linux_netns.sh central-build
+  build-linux:
+    needs: native-network
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+          - arch: i686
+            platform: linux/386
+          - arch: arm64
+            platform: linux/arm64
+          - arch: armv7
+            platform: linux/arm/v7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - run: |
+          mkdir -p artifacts
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src:ro" -v "$PWD/artifacts:/out" -e "GIT_SHA=$GITHUB_SHA" debian:bookworm-slim sh -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends build-essential cmake libssl-dev openssl ca-certificates
+            cmake -S /src/central -B /tmp/build -DCMAKE_BUILD_TYPE=Release -DCENTRAL_GIT_COMMIT="$GIT_SHA"
+            cmake --build /tmp/build -j2
+            ctest --test-dir /tmp/build --output-on-failure
+            cp /tmp/build/n2n-central-edge /tmp/build/n2n-central-supernode /tmp/build/n2n-central-ctl /tmp/build/n2n-central-keygen /out/
+            cp /src/COPYING /src/docs/linux-development-test.md /out/
+            cp /src/central/systemd/*.service /src/central/config/*.example /out/
+            cd /out
+            sha256sum n2n-central-* > SHA256SUMS
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: central-linux-${{ matrix.arch }}-development-not-beta
+          path: artifacts/
+          if-no-files-found: error
