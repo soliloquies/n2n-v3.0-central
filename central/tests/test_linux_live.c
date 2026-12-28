@@ -106,6 +106,17 @@ int main(int argc,char **argv) {
     control(argv[5],"statistics","source_ip=1");
     control(argv[5],"statistics","source_mac=1");
     control(argv[5],"statistics","community=1");
+    /* Healthy duplicate still rejected; after 30s inactivity, a newly
+     * authenticated transport can replace the old generation without waiting
+     * for the default 120s timeout. The prior channel is closed. */
+    sleep(31);
+    open_peer(&dup,argv[9],1,1);
+    CHECK(dup.a.ip[3]==a.a.ip[3]&&!memcmp(dup.a.mac,a.a.mac,6));
+    CHECK(!read_frame(&a,buf,&m));close_peer(&a);a=dup;
+    control(argv[5],"statistics","duplicate_rejections=2");
+    control(argv[5],"statistics","stale_replacements=1");
+    control(argv[5],"statistics","transport_switches=1");
+    control(argv[5],"status","online=3");
     CHECK(!rename(argv[6],argv[7]));control(argv[5],"reload","ERROR");
     control(argv[5],"status","online=3");
     CHECK(!rename(argv[8],argv[7]));control(argv[5],"reload","OK");

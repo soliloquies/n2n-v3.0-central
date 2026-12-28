@@ -79,7 +79,7 @@ done:
 
 int main(int argc,char **argv) {
     if(argc==2&&!strcmp(argv[1],"--version")) {
-        puts("Project: n2n-v3.0-central\nVersion: v3.0-central.1-dev\n"
+        puts("Project: n2n-v3.0-central\nVersion: v3.0-central.2-dev\n"
              "Architecture: " CENTRAL_OS "-" CENTRAL_CPU "\n"
              "Git Commit: " CENTRAL_GIT_COMMIT "\nBuild Date: " CENTRAL_BUILD_DATE);
         return 0;

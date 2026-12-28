@@ -66,7 +66,7 @@ for exe in "$out"/bin/n2n-central-* "$out"/test-bin/test-*; do
 done
 cp "$src/COPYING" "$out/bin/"
 cp "$work/openssl-$version/LICENSE.txt" "$out/bin/OPENSSL-LICENSE.txt"
-cp "$src/docs/linux-development-test.md" "$src/docs/linux-amd64-compat.md" "$src/docs/deploy-supernode.md" "$src/docs/deploy-edge.md" "$src/docs/customer-edge.md" "$out/bin/"
+cp "$src/docs/linux-development-test.md" "$src/docs/linux-amd64-compat.md" "$src/docs/deploy-supernode.md" "$src/docs/deploy-edge.md" "$src/docs/customer-edge.md" "$src/docs/stability-dev2.md" "$out/bin/"
 cp "$src"/central/systemd/*.service "$src"/central/config/*.example "$out/bin/"
 printf 'Git Commit: %s\nBuild Date: %s\nTarget: x86_64 glibc >=2.17\nOpenSSL: %s (static)\nOpenSSL source SHA256: %s\n' \
   "$GIT_SHA" "$date_utc" "$version" "$digest" > "$out/bin/BUILD-INFO.txt"

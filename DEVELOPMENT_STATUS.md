@@ -1,5 +1,12 @@
 # Development status
 
+## v3.0-central.2-dev.1 stability candidate — 2026-12-28
+
+- Based on central `8bbb97d02420bcca717a5e2ad0042abe4b693f6a`, runtime `b6dc171f914c632ac3b0c2b70d9e6dc36f3c48c4` (dev.12).
+- Fixed shared TX slot, stale authenticated registration recovery and TAP lifecycle; new diagnostics and tests. See `docs/stability-dev2.md`.
+- Local strict GCC build, parser/wire/guard/authz, TLS/DTLS, queue and generation replacement, keygen and startup checks passed. Socket integration blocked by local SOCK_SEQPACKET restrictions; real TAP unavailable locally. GitHub delivery gates remain mandatory.
+- Existing AMD64 static OpenSSL / glibc 2.17 workflow uses verified dev.12 upgrade baseline; publishes dev.1 only after all gates pass. No claim of physical ISP or other-platform verification.
+
 ## Current delivery — v3.0-central.1-dev.12 (2026-12-26)
 
 - Status: **published Linux AMD64 development prerelease for isolated manual testing; not Beta or production.**

@@ -88,5 +88,5 @@ if(CENTRAL_WITH_CRYPTO AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME central-linux-live COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_linux_live.sh"
     "$<TARGET_FILE:n2n-central-keygen>" "$<TARGET_FILE:n2n-central-supernode>"
     "$<TARGET_FILE:n2n-central-ctl>" "$<TARGET_FILE:test-central-linux-live>")
-  set_tests_properties(central-linux-live PROPERTIES TIMEOUT 45)
+  set_tests_properties(central-linux-live PROPERTIES TIMEOUT 90)
 endif()

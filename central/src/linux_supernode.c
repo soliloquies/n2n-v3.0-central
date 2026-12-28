@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "linux_runtime.h"
+#include "linux_queue.h"
 #define MAX_CLIENTS (CENTRAL_MAX_EDGES+64u)
 #define HANDSHAKE_TIMEOUT 10u
 typedef struct {
@@ -7,15 +8,14 @@ typedef struct {
     SSL *ssl;
     uint64_t started,last,generation,rx_packets,tx_packets,rxbytes,txbytes,violations;
     central_wire_stream stream;
-    uint8_t rx[CENTRAL_WIRE_MAX+1],tx[CENTRAL_WIRE_MAX];
-    size_t txlen;
-    central_dispatch route;
+    uint8_t rx[CENTRAL_WIRE_MAX+1];
+    central_tx_queue queue;
 } client;
 typedef struct {
     central_server_candidate *cfg;
     central_sessions sessions;
     client clients[MAX_CLIENTS];
-    uint64_t drops[ CENTRAL_PROXY_ARP+1 ],queue_drops,auth_fail,rx,tx,rxbytes,txbytes,start;
+    uint64_t drops[ CENTRAL_PROXY_ARP+1 ],queue_drops,control_drops,data_drops,stale_drops,duplicate_rejections,replacements,transport_switches,session_timeouts,auth_fail,rx,tx,rxbytes,txbytes,start;
     const char *path;
     int reload_ok;
 } server;
@@ -52,11 +52,15 @@ static client *find_client(server *s,SSL *ssl) {
     for(i=0;i<MAX_CLIENTS;i++)if(s->clients[i].fd>=0&&s->clients[i].ssl==ssl&&!s->clients[i].dead)return &s->clients[i];
     return NULL;
 }
-static int enqueue(client *c,const uint8_t *data,size_t len,const central_dispatch *route) {
-    if(c->txlen||!len||len>sizeof(c->tx))return 0;
-    memcpy(c->tx,data,len);c->txlen=len;
-    if(route)c->route=*route;else memset(&c->route,0,sizeof(c->route));
-    return 1;
+static int enqueue(server *s,client *c,const uint8_t *data,size_t len,const central_dispatch *route) {
+    if(c&&tx_push(&c->queue,data,len,route))return 1;
+    s->queue_drops++;
+    if(route)s->data_drops++;else s->control_drops++;
+    return 0;
+}
+static int route_valid(server *s,client *c,const central_tx_item *item) {
+    return !item->route.source_generation||(s->cfg->config.allow_edge_to_edge&&
+        central_sessions_target(&s->sessions,&item->route)==c->ssl);
 }
 static int receive(void *arg,const central_message *m) {
     context *x=arg;server *s=x->s;client *c=x->c;
@@ -67,26 +71,39 @@ static int receive(void *arg,const central_message *m) {
         if(c->udp&&m->type==CENTRAL_MSG_PING) {
             c->probe=1;
             n=central_wire_encode(CENTRAL_MSG_PONG,m->payload,m->length,buf,sizeof(buf));
-            if(!enqueue(c,buf,n,NULL))s->queue_drops++;
+            (void)enqueue(s,c,buf,n,NULL);
             return 1;
         }
         if(c->probe||m->type!=CENTRAL_MSG_REGISTER)return 0;
-        c->generation=central_sessions_admit(&s->sessions,policy(s,c),c->ssl,
-                       m->payload[0]?CENTRAL_IPV4:CENTRAL_ETHERNET);
+        size_t index=central_tls_authenticated_peer(policy(s,c),c->ssl);
+        client *old=NULL;
+        uint64_t expected=0;
+        if(index<s->cfg->authz->edge_count) {
+            old=find_client(s,s->sessions.live[index].channel);
+            if(old) {
+                /* Keep healthy duplicates rejected, but do not wait the full
+                 * configured session lifetime for a vanished edge. */
+                if(now_sec()-old->last<30){s->duplicate_rejections++;return 0;}
+                expected=old->generation;
+            }
+        }
+        c->generation=central_sessions_admit_replacing(&s->sessions,policy(s,c),c->ssl,
+                       m->payload[0]?CENTRAL_IPV4:CENTRAL_ETHERNET,expected);
         if(!c->generation){s->auth_fail++;return 0;}
+        if(old){s->replacements++;if(old->udp!=c->udp)s->transport_switches++;old->dead=1;}
         c->kind=m->payload[0];
         n=central_sessions_assignment(&s->sessions,c->ssl,buf,sizeof(buf));
-        return enqueue(c,buf,n,NULL);
+        return enqueue(s,c,buf,n,NULL);
     }
     /* A lost UDP assignment can be requested again without creating a session. */
     if(c->udp&&m->type==CENTRAL_MSG_REGISTER&&m->payload[0]==c->kind) {
         n=central_sessions_assignment(&s->sessions,c->ssl,buf,sizeof(buf));
-        if(!enqueue(c,buf,n,NULL))s->queue_drops++;
+        (void)enqueue(s,c,buf,n,NULL);
         return 1;
     }
     if(m->type==CENTRAL_MSG_PING) {
         n=central_wire_encode(CENTRAL_MSG_PONG,m->payload,m->length,buf,sizeof(buf));
-        if(!enqueue(c,buf,n,NULL))s->queue_drops++;
+        (void)enqueue(s,c,buf,n,NULL);
         return 1;
     }
     if(m->type==CENTRAL_MSG_DATA) {
@@ -96,7 +113,7 @@ static int receive(void *arg,const central_message *m) {
         s->rx++;s->rxbytes+=m->length;c->rx_packets++;c->rxbytes+=m->length;
         if(r==CENTRAL_FORWARD_IPV4||r==CENTRAL_PROXY_ARP) {
             client *target=find_client(s,central_sessions_target(&s->sessions,&f.route));
-            if(!target||!enqueue(target,f.wire,f.length,&f.route))s->queue_drops++;
+            (void)enqueue(s,target,f.wire,f.length,&f.route);
         }else {s->drops[r]++;c->violations++;}
         return 1;
     }
@@ -119,11 +136,11 @@ static int reload(server *s) {
         if(c->fd<0)continue;
         if(!c->generation) {close_client(s,c);continue;}
         for(j=0;j<n;j++)if(c->ssl==revoked[j]){close_client(s,c);break;}
-        if(c->fd>=0&&c->route.source_generation&&
-           (!next->config.allow_edge_to_edge||!central_sessions_target(&s->sessions,&c->route)))
-            {
-            if(c->write_wait)close_client(s,c); /* Never resume a partial revoked TLS record. */
-            else {c->txlen=0;memset(&c->route,0,sizeof(c->route));s->queue_drops++;}
+        if(c->fd>=0&&c->write_wait) {
+            central_tx_item *item=tx_front(&c->queue);
+            if(item&&item->route.source_generation&&(!next->config.allow_edge_to_edge||
+               central_sessions_target(&s->sessions,&item->route)!=c->ssl))
+                close_client(s,c); /* Never resume a partially revoked TLS record. */
         }
     }
     s->cfg=next;central_server_candidate_free(old);return 1;
@@ -146,18 +163,18 @@ static void service(server *s,client *c,short events) {
         }else if(!(c->hs_wait=want(c->ssl,r))){s->auth_fail++;c->dead=1;}
         return;
     }
-    if(c->txlen&&c->read_wait!=POLLOUT&&(!c->write_wait||(events&c->write_wait))) {
-        if(c->route.source_generation&&(!s->cfg->config.allow_edge_to_edge||
-           central_sessions_target(&s->sessions,&c->route)!=c->ssl)){
-            if(c->write_wait)c->dead=1;
-            else {c->txlen=0;memset(&c->route,0,sizeof(c->route));s->queue_drops++;}
-            return;
+    if(tx_pending(&c->queue)&&c->read_wait!=POLLOUT&&(!c->write_wait||(events&c->write_wait))) {
+        central_tx_item *item=tx_front(&c->queue);
+        if(!route_valid(s,c,item)){
+            if(c->write_wait){c->dead=1;return;}
+            tx_pop(&c->queue);s->queue_drops++;s->stale_drops++;
+        }else{
+            ERR_clear_error();r=SSL_write(c->ssl,item->wire,(int)item->length);
+            if(r==(int)item->length) {
+                if(item->route.source_generation){s->tx++;s->txbytes+=item->length-CENTRAL_WIRE_HEADER;c->tx_packets++;c->txbytes+=item->length-CENTRAL_WIRE_HEADER;}
+                tx_pop(&c->queue);c->write_wait=0;
+            }else if(r>0||!(c->write_wait=want(c->ssl,r))){c->dead=1;return;}
         }
-        ERR_clear_error();r=SSL_write(c->ssl,c->tx,(int)c->txlen);
-        if(r==(int)c->txlen) {
-            if(c->route.source_generation){s->tx++;s->txbytes+=c->txlen-CENTRAL_WIRE_HEADER;c->tx_packets++;c->txbytes+=c->txlen-CENTRAL_WIRE_HEADER;}
-            c->txlen=0;c->write_wait=0;memset(&c->route,0,sizeof(c->route));
-        }else if(r>0||!(c->write_wait=want(c->ssl,r))){c->dead=1;return;}
     }
     if(c->write_wait)return;
     if((events&c->read_wait)||SSL_pending(c->ssl)) {
@@ -265,7 +282,7 @@ static void management(server *s,int fd) {
 #define APP(...) do { int k=snprintf(out+used,sizeof(out)-used,__VA_ARGS__); \
     if(k<0||(size_t)k>=sizeof(out)-used){goto send_output; } used+=(size_t)k; } while(0)
     if(!strcmp(cmd,"status")) {
-        APP("running version=v3.0-central.1-dev uptime=%llu communities=%zu edges=%zu online=%zu tcp=%zu udp=%zu reload=%s\n",
+        APP("running version=v3.0-central.2-dev uptime=%llu communities=%zu edges=%zu online=%zu tcp=%zu udp=%zu reload=%s\n",
             (unsigned long long)(now_sec()-s->start),s->cfg->authz->community_count,s->cfg->authz->edge_count,online,online-udp,udp,s->reload_ok?"ok":"failed");
     }else if(!strcmp(cmd,"reload")) {
         s->reload_ok=reload(s);APP("%s\n",s->reload_ok?"OK":"ERROR invalid candidate");
@@ -273,12 +290,15 @@ static void management(server *s,int fd) {
         APP("rx_packets=%llu tx_packets=%llu rx_bytes=%llu tx_bytes=%llu authentication_failures=%llu queue_drops=%llu\n",
             (unsigned long long)s->rx,(unsigned long long)s->tx,(unsigned long long)s->rxbytes,
             (unsigned long long)s->txbytes,(unsigned long long)s->auth_fail,(unsigned long long)s->queue_drops);
-        APP("invalid_sessions=%llu source_ip=%llu source_mac=%llu arp=%llu community=%llu destination=%llu policy=%llu malformed=%llu protocol=%llu replay=N/A transport_switches=0\n",
+        APP("invalid_sessions=%llu source_ip=%llu source_mac=%llu arp=%llu community=%llu destination=%llu policy=%llu malformed=%llu protocol=%llu replay=N/A transport_switches=%llu\n",
             (unsigned long long)s->drops[CENTRAL_DROP_SESSION],(unsigned long long)s->drops[CENTRAL_DROP_SOURCE_IP],
             (unsigned long long)s->drops[CENTRAL_DROP_SOURCE_MAC],(unsigned long long)s->drops[CENTRAL_DROP_ARP],
             (unsigned long long)s->drops[CENTRAL_DROP_COMMUNITY],(unsigned long long)s->drops[CENTRAL_DROP_DESTINATION],
             (unsigned long long)s->drops[CENTRAL_DROP_POLICY],(unsigned long long)s->drops[CENTRAL_DROP_STRUCTURE],
-            (unsigned long long)s->drops[CENTRAL_DROP_PROTOCOL]);
+            (unsigned long long)s->drops[CENTRAL_DROP_PROTOCOL],(unsigned long long)s->transport_switches);
+        APP("control_queue_drops=%llu data_queue_drops=%llu stale_queue_drops=%llu duplicate_rejections=%llu stale_replacements=%llu session_timeouts=%llu\n",
+            (unsigned long long)s->control_drops,(unsigned long long)s->data_drops,(unsigned long long)s->stale_drops,
+            (unsigned long long)s->duplicate_rejections,(unsigned long long)s->replacements,(unsigned long long)s->session_timeouts);
     }else if(!strcmp(cmd,"list")||!strncmp(cmd,"show ",5)||!strncmp(cmd,"disconnect ",11)) {
         int all=!strcmp(cmd,"list"),disc=!strncmp(cmd,"disconnect ",11),found=0;
         const char *id=all?cmd:cmd+(disc?11:5);
@@ -298,10 +318,10 @@ static void management(server *s,int fd) {
                 if(!getpeername(c->fd,(struct sockaddr *)&address,&len)&&address.sin_family==AF_INET) {
                     (void)inet_ntop(AF_INET,&address.sin_addr,remote,sizeof(remote));port=ntohs(address.sin_port);
                 }
-                APP("remote=%s:%u connected_seconds=%llu last_activity_seconds=%llu rtt=N/A loss=N/A rx_packets=%llu tx_packets=%llu rx_bytes=%llu tx_bytes=%llu violations=%llu\n",
+                APP("remote=%s:%u connected_seconds=%llu last_activity_seconds=%llu rtt=N/A loss=N/A rx_packets=%llu tx_packets=%llu rx_bytes=%llu tx_bytes=%llu violations=%llu control_queue=%u data_queue=%u\n",
                      remote,port,(unsigned long long)(now_sec()-c->started),(unsigned long long)(now_sec()-c->last),
                      (unsigned long long)c->rx_packets,(unsigned long long)c->tx_packets,(unsigned long long)c->rxbytes,
-                     (unsigned long long)c->txbytes,(unsigned long long)c->violations);
+                     (unsigned long long)c->txbytes,(unsigned long long)c->violations,c->queue.cn,c->queue.dn);
             }
         }
         if(!found&&!all)APP("ERROR unknown edge\n");
@@ -350,7 +370,7 @@ int main(int argc,char **argv) {
             if(c->fd>=0) {
                 if(!c->ready)e=(short)c->hs_wait;
                 else if(c->write_wait)e=(short)c->write_wait;
-                else {e=(short)c->read_wait;if(c->txlen)e|=POLLOUT;if(SSL_pending(c->ssl))timeout=0;}
+                else {e=(short)c->read_wait;if(tx_pending(&c->queue))e|=POLLOUT;if(SSL_pending(c->ssl))timeout=0;}
             }
             if(c->fd>=0){map[nfds-4]=i;pf[nfds++]=(struct pollfd){c->fd,e,0};}
         }
@@ -359,8 +379,10 @@ int main(int argc,char **argv) {
         for(i=4;i<nfds;i++) {
             client *c=&s->clients[map[i-4]];uint64_t t=now_sec();
             if(c->fd<0)continue;
-            if(c->dead||(!c->generation&&t-c->started>=(c->probe?75u:HANDSHAKE_TIMEOUT))||
-                (c->generation&&t-c->last>=s->cfg->config.session_timeout)) {close_client(s,c);continue;}
+            if(c->dead||(!c->generation&&t-c->started>=(c->probe?75u:HANDSHAKE_TIMEOUT))) {close_client(s,c);continue;}
+            if(c->generation&&t-c->last>=s->cfg->config.session_timeout) {
+                s->session_timeouts++;close_client(s,c);continue;
+            }
             service(s,c,pf[i].revents);
             if(c->dead)close_client(s,c);
         }

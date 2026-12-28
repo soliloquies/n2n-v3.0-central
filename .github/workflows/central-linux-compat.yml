@@ -7,7 +7,7 @@ on:
     branches: [central]
   workflow_dispatch:
 env:
-  CENTRAL_DEV_NUMBER: "12"
+  CENTRAL_DEV_NUMBER: "1"
 permissions:
   contents: read
 concurrency:
@@ -37,22 +37,16 @@ jobs:
           docker build -f central/build/linux-amd64-compat.Dockerfile -t central-compat-builder .
           docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/input:/input:ro" -v "$PWD/crypto-cache:/cache" -v "$PWD/compat-output:/out" -e "GIT_SHA=$GITHUB_SHA" central-compat-builder bash /src/central/build/linux-amd64-compat.sh
           sudo chown -R "$(id -u):$(id -g)" crypto-cache compat-output
-      - name: Download and verify dev.11 upgrade baseline
+      - name: Download and verify dev.12 upgrade baseline
         run: |
           mkdir previous-packages
-          gh release download v3.0-central.1-dev.11 --repo "$GITHUB_REPOSITORY" --dir previous-packages
-          # GitHub normalizes special characters in uploaded asset names (e.g. ~).
-          # Restore the original dev.11 filename before checking the published hash.
-          set -- previous-packages/*.deb
-          test "$#" -eq 1 && test -f "$1"
-          expected='previous-packages/n2n-central_3.0.1~dev.11_amd64.deb'
-          if [ "$1" != "$expected" ]; then mv "$1" "$expected"; fi
+          gh release download v3.0-central.1-dev.12 --repo "$GITHUB_REPOSITORY" --dir previous-packages
           (cd previous-packages && sha256sum -c SHA256SUMS)
         env:
           GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v4
         with:
-          name: dev11-verified-upgrade-baseline
+          name: dev12-verified-upgrade-baseline
           path: previous-packages/
           if-no-files-found: error
       - name: Assemble RPM, DEB, tar from identical binaries
@@ -113,7 +107,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: dev11-verified-upgrade-baseline
+          name: dev12-verified-upgrade-baseline
           path: previous-packages
       - uses: actions/download-artifact@v4
         with:
@@ -155,7 +149,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: dev11-verified-upgrade-baseline
+          name: dev12-verified-upgrade-baseline
           path: previous-packages
       - uses: actions/download-artifact@v4
         with:
@@ -206,7 +200,7 @@ jobs:
           path: delivery-packages
       - run: |
           (cd delivery-packages && sha256sum -c SHA256SUMS)
-          tag="v3.0-central.1-dev.$CENTRAL_DEV_NUMBER"
-          gh release create "$tag" delivery-packages/*.rpm delivery-packages/*.deb delivery-packages/*.tar.gz delivery-packages/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$tag (Linux AMD64 test only)" --notes "Validated automated checks for CentOS 7, Debian 11/12 userland, CentOS 7 VM kernel 3.10/systemd 219 service and lifecycle checks, plus same-host multi-Edge TAP/AUTO, Community isolation, instance conflict, template unit and lifecycle gates. Physical system and ISP testing remain required; not Beta or production. See DEVELOPMENT_STATUS.md and deployment guides. Commit: $GITHUB_SHA. CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          tag="v3.0-central.2-dev.$CENTRAL_DEV_NUMBER"
+          gh release create "$tag" delivery-packages/*.rpm delivery-packages/*.deb delivery-packages/*.tar.gz delivery-packages/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$tag (Linux AMD64 test only)" --notes "Stability iteration: bounded control/data queues, stale authenticated session reclamation and TAP retention. Validated automated checks for CentOS 7, Debian 11/12 userland, CentOS 7 VM kernel 3.10/systemd 219 service and lifecycle checks, plus same-host multi-Edge TAP/AUTO, Community isolation, instance conflict, template unit and lifecycle gates. Physical system and ISP testing remain required; not Beta or production. See DEVELOPMENT_STATUS.md and deployment guides. Commit: $GITHUB_SHA. CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
         env:
           GH_TOKEN: ${{ github.token }}

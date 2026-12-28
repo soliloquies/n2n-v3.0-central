@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "central_sessions.h"
+#include "../src/linux_queue.h"
 #include <openssl/err.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -171,6 +172,18 @@ static void session_tests(const central_identity *server,const central_identity 
     CHECK(central_sessions_target(sessions,&arp_queued.route)==sb);
     CHECK(central_wire_datagram(arp_queued.wire,arp_queued.length,&message)&&message.length==42);
     CHECK(message.payload[21]==2&&!memcmp(message.payload+22,auth->bindings[0].mac,6));
+    /* Replacement must match the authenticated identity and exact old generation.
+     * Older deferred close cannot remove the newly admitted generation. */
+    CHECK(!central_sessions_admit_replacing(sessions,&sp,dup,CENTRAL_IPV4,gb));
+    CHECK(central_sessions_target(sessions,&arp_queued.route)==sb);
+    uint64_t old=ga;
+    ga=central_sessions_admit_replacing(sessions,&sp,dup,CENTRAL_IPV4,old);
+    CHECK(ga&&ga!=old&&!central_sessions_disconnect(sessions,old));
+    CHECK(!central_sessions_target(sessions,&arp_queued.route));
+    CHECK(central_sessions_dispatch(sessions,sa,1,packet,sizeof(packet),&d)==CENTRAL_DROP_SESSION);
+    SSL_free(sa);SSL_free(ca);sa=dup;ca=dupc;
+    session_pair(&sp,&ap,&dup,&dupc);
+    CHECK(central_sessions_forward(sessions,sb,1,arp,sizeof(arp),&arp_queued)==CENTRAL_PROXY_ARP);
     /* Revoking the queried peer invalidates proxy ARP even while requester stays online. */
     CHECK(central_sessions_disconnect(sessions,ga));
     CHECK(!central_sessions_target(sessions,&arp_queued.route));
@@ -200,7 +213,34 @@ static void session_tests(const central_identity *server,const central_identity 
     OPENSSL_cleanse(token_b,sizeof(token_b));
     puts("Authenticated session admission, guard and atomic reload checks: PASS");
 }
+static void test_queue(void) {
+    central_tx_queue q={0};
+    uint8_t data[CENTRAL_WIRE_MAX],ping[CENTRAL_WIRE_MAX],payload[20]={0};
+    size_t n=central_wire_encode(CENTRAL_MSG_DATA,payload,20,data,sizeof(data));
+    size_t p=central_wire_encode(CENTRAL_MSG_PING,payload,8,ping,sizeof(ping));
+    for(unsigned i=0;i<CENTRAL_DATA_SLOTS;i++)CHECK(tx_push(&q,data,n,NULL));
+    CHECK(!tx_push(&q,data,n,NULL));
+    central_tx_item *active=tx_front(&q);
+    CHECK(active->wire[4]==CENTRAL_MSG_DATA);
+    CHECK(tx_push(&q,ping,p,NULL));
+    CHECK(tx_front(&q)==active); /* WANT retry must not move buffer. */
+    tx_pop(&q);CHECK(tx_front(&q)->wire[4]==CENTRAL_MSG_PING);
+    tx_pop(&q);
+    while(tx_pending(&q)){CHECK(tx_front(&q)->wire[4]==CENTRAL_MSG_DATA);tx_pop(&q);}
+    for(unsigned i=0;i<CENTRAL_CONTROL_SLOTS;i++) {
+        ping[CENTRAL_WIRE_HEADER]=(uint8_t)i;
+        CHECK(tx_push(&q,ping,p,NULL));
+    }
+    CHECK(!tx_push(&q,ping,p,NULL));
+    CHECK(tx_push(&q,data,n,NULL));
+    for(unsigned i=0;i<CENTRAL_CONTROL_SLOTS;i++){
+        CHECK(tx_front(&q)->wire[CENTRAL_WIRE_HEADER]==i);tx_pop(&q);
+    }
+    CHECK(tx_front(&q)->wire[4]==CENTRAL_MSG_DATA);tx_pop(&q);
+    CHECK(!tx_pending(&q));
+}
 int main(void) {
+    test_queue();
     central_identity server={0},edge={0},other={0},fake={0},decoded={0},sd={0};
     char server_token[CENTRAL_KEY_MAX+1],grant[CENTRAL_KEY_MAX+1],token[CENTRAL_KEY_MAX+1];
     char config[CENTRAL_KEY_MAX+512];

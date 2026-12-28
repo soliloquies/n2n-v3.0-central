@@ -10,8 +10,8 @@ int central_sessions_init(central_sessions *s,central_authz *a) {
     for(i=0;i<a->edge_count;++i) a->bindings[i].online=0;
     return 1;
 }
-uint64_t central_sessions_admit(central_sessions *s,const central_tls_policy *p,
-                                SSL *ssl,central_frame_kind kind) {
+uint64_t central_sessions_admit_replacing(central_sessions *s,const central_tls_policy *p,
+                                SSL *ssl,central_frame_kind kind,uint64_t expected) {
     size_t i,j;
     X509 *grant,*peer;
     int valid;
@@ -20,7 +20,7 @@ uint64_t central_sessions_admit(central_sessions *s,const central_tls_policy *p,
         return 0;
     i=central_tls_authenticated_peer(p,ssl);
     if (i>=s->snapshot->edge_count || !s->snapshot->bindings[i].enabled ||
-        s->live[i].channel) return 0;
+        (s->live[i].channel ? !expected||s->live[i].generation!=expected : expected!=0)) return 0;
     /* Independently compare the current grant, not just an old policy index. */
     grant=central_grant_decode(s->snapshot->edges[i].enrollment_key);
     peer=SSL_get1_peer_certificate(ssl);
@@ -32,6 +32,10 @@ uint64_t central_sessions_admit(central_sessions *s,const central_tls_policy *p,
     s->live[i].generation=s->next_generation++;
     s->snapshot->bindings[i].online=1;
     return s->live[i].generation;
+}
+uint64_t central_sessions_admit(central_sessions *s,const central_tls_policy *p,
+                                SSL *ssl,central_frame_kind kind) {
+    return central_sessions_admit_replacing(s,p,ssl,kind,0);
 }
 size_t central_sessions_assignment(const central_sessions *s,SSL *source,uint8_t *out,size_t cap) {
     size_t i;
