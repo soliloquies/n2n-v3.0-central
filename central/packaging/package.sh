@@ -16,7 +16,7 @@ cp -a "$bin"/. "$bundle/"
 cp "$here"/{setup,stop,install}.sh "$bundle/"
 chmod 755 "$bundle"/*.sh
 (cd "$bundle" && sha256sum -c SHA256SUMS && sha256sum setup.sh stop.sh install.sh >> SHA256SUMS)
-tar -C "$work" -czf "$out/n2n-central-3.0.1-dev.$run-linux-amd64.tar.gz" n2n-central
+tar -C "$work" -czf "$out/n2n-central-3.0.3-dev.$run-linux-amd64.tar.gz" n2n-central
 root="$work/root"
 mkdir -p "$root"/{usr/local/sbin,usr/lib/systemd/system,usr/share/doc/n2n-central,DEBIAN}
 for name in edge supernode ctl keygen; do install -m 755 "$bin/n2n-central-$name" "$root/usr/local/sbin/"; done
@@ -24,7 +24,7 @@ install -m 644 "$bin"/*.service "$root/usr/lib/systemd/system/"
 install -m 644 "$bin"/*.example "$bin"/*.md "$bin"/{COPYING,OPENSSL-LICENSE.txt,BUILD-INFO.txt} "$root/usr/share/doc/n2n-central/"
 cat > "$root/DEBIAN/control" <<DEB
 Package: n2n-central
-Version: 3.0.1~dev.$run
+Version: 3.0.3~dev.$run
 Architecture: amd64
 Maintainer: n2n-central project
 Depends: libc6 (>= 2.17), systemd, passwd
@@ -38,13 +38,13 @@ set -eu
 if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
 POST
 chmod 755 "$root/DEBIAN/"{postinst,prerm,postrm}
-dpkg-deb -Zgzip --root-owner-group --build "$root" "$out/n2n-central_3.0.1-dev.$run"_amd64.deb
+dpkg-deb -Zgzip --root-owner-group --build "$root" "$out/n2n-central_3.0.3-dev.$run"_amd64.deb
 rm -rf "$root/DEBIAN"
 top="$work/rpm"
 mkdir -p "$top"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
 cat > "$top/SPECS/central.spec" <<RPM
 Name: n2n-central
-Version: 3.0.1
+Version: 3.0.3
 Release: 0.dev.$run
 Summary: n2n Central isolated Linux development test package
 License: GPL-3.0-or-later AND Apache-2.0

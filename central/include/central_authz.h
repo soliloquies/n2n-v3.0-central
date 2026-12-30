@@ -13,12 +13,16 @@ typedef struct {
     char name[CENTRAL_NAME_MAX + 1u];
     uint8_t network[4];
     unsigned prefix;
+    int allow_p2p;
 } central_community;
 
 typedef struct {
     char id[CENTRAL_NAME_MAX + 1u];
     char community_name[CENTRAL_NAME_MAX + 1u];
     char enrollment_key[CENTRAL_KEY_MAX + 1u];
+    int allow_p2p;
+    int planned; /* daily server-local HH:MM window */
+    unsigned planned_start,planned_end;
 } central_edge_auth;
 
 typedef struct {
@@ -26,6 +30,7 @@ typedef struct {
     central_community communities[CENTRAL_MAX_COMMUNITIES];
     central_edge_auth edges[CENTRAL_MAX_EDGES];
     central_binding bindings[CENTRAL_MAX_EDGES];
+    central_routing routing;
 } central_authz;
 
 /* Strict edges.conf parser. Caller holds input and must erase it after use.

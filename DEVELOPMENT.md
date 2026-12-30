@@ -1,3 +1,5 @@
+> 后续批准的变更：自 v3.0-central.3-dev.1 起，原「禁止 P2P」为默认策略；仅可信双端且服务器明确授权的固定 IPv4 直连是可选实验扩展。原中心化中继安全模型仍适用于默认配置及所有下挂网段。详见 [P2P 扩展](docs/central-p2p.md)。
+
 # n2n-v3.0-central — Development Instruction
 
 > 需求状态：FROZEN（2026-12-25）  

@@ -11,6 +11,9 @@ static int valid_size(central_msg_type type,size_t n) {
     case CENTRAL_MSG_DATA:return n>=20&&n<=CENTRAL_WIRE_PAYLOAD;
     case CENTRAL_MSG_PING:case CENTRAL_MSG_PONG:return n==8;
     case CENTRAL_MSG_ERROR:return n==1;
+    case CENTRAL_MSG_P2P_HELLO:return n==42;
+    case CENTRAL_MSG_P2P_GRANT:return n==96;
+    case CENTRAL_MSG_P2P_STATUS:return n==9;
     default:return 0;
     }
 }

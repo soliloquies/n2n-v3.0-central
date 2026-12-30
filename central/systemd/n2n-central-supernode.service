@@ -19,7 +19,7 @@ PrivateTmp=yes
 ProtectSystem=full
 # Legacy names supported by systemd 219; restrict writes across the root tree.
 ReadOnlyDirectories=/
-ReadWriteDirectories=/run/n2n-central
+ReadWriteDirectories=/run/n2n-central /var/lib/n2n-central
 ProtectHome=yes
 
 [Install]

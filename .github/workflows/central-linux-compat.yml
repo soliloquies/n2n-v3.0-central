@@ -1,13 +1,18 @@
 name: Central Linux AMD64 delivery
 on:
   push:
-    branches: [central]
+    branches: [central-p2p-dev3.1]
     paths-ignore: ['DEVELOPMENT_STATUS.md', 'CHANGELOG.md']
   pull_request:
-    branches: [central]
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish the tested development prerelease (explicit approval)
+        type: boolean
+        default: false
 env:
-  CENTRAL_DEV_NUMBER: "12"
+  CENTRAL_DEV_NUMBER: "1"
 permissions:
   contents: read
 concurrency:
@@ -37,22 +42,16 @@ jobs:
           docker build -f central/build/linux-amd64-compat.Dockerfile -t central-compat-builder .
           docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/input:/input:ro" -v "$PWD/crypto-cache:/cache" -v "$PWD/compat-output:/out" -e "GIT_SHA=$GITHUB_SHA" central-compat-builder bash /src/central/build/linux-amd64-compat.sh
           sudo chown -R "$(id -u):$(id -g)" crypto-cache compat-output
-      - name: Download and verify dev.11 upgrade baseline
+      - name: Download and verify dev.2.2 upgrade baseline
         run: |
           mkdir previous-packages
-          gh release download v3.0-central.1-dev.11 --repo "$GITHUB_REPOSITORY" --dir previous-packages
-          # GitHub normalizes special characters in uploaded asset names (e.g. ~).
-          # Restore the original dev.11 filename before checking the published hash.
-          set -- previous-packages/*.deb
-          test "$#" -eq 1 && test -f "$1"
-          expected='previous-packages/n2n-central_3.0.1~dev.11_amd64.deb'
-          if [ "$1" != "$expected" ]; then mv "$1" "$expected"; fi
+          gh release download v3.0-central.2-dev.2 --repo "$GITHUB_REPOSITORY" --dir previous-packages
           (cd previous-packages && sha256sum -c SHA256SUMS)
         env:
           GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v4
         with:
-          name: dev11-verified-upgrade-baseline
+          name: dev2-2-verified-upgrade-baseline
           path: previous-packages/
           if-no-files-found: error
       - name: Assemble RPM, DEB, tar from identical binaries
@@ -113,7 +112,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: dev11-verified-upgrade-baseline
+          name: dev2-2-verified-upgrade-baseline
           path: previous-packages
       - uses: actions/download-artifact@v4
         with:
@@ -155,7 +154,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: dev11-verified-upgrade-baseline
+          name: dev2-2-verified-upgrade-baseline
           path: previous-packages
       - uses: actions/download-artifact@v4
         with:
@@ -170,8 +169,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y iproute2 iputils-ping iptables
           sudo modprobe tun || test -c /dev/net/tun
-          sudo sh central/tests/test_linux_netns.sh compat-output/bin
           (cd previous-packages && sha256sum -c SHA256SUMS)
+          mkdir previous-edge
+          dpkg-deb -x previous-packages/*.deb previous-edge
+          sudo sh central/tests/test_linux_netns.sh compat-output/bin "$PWD/previous-edge/usr/local/sbin/n2n-central-edge"
+          sudo sh central/tests/test_p2p_netns.sh compat-output/bin
           sudo sh central/tests/test_systemd.sh delivery-packages/*.deb previous-packages/*.deb
   sanitizers:
     runs-on: ubuntu-24.04
@@ -195,7 +197,9 @@ jobs:
           make test
   publish:
     needs: [build, userland, centos7-vm, native, sanitizers, upstream-smoke]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/central'
+    # One-shot, user-authorized promotion of this candidate only. A new main
+    # head or a different candidate commit ancestry stops publication.
+    if: github.repository == 'soliloquies/n2n-v3.0-central' && github.ref == 'refs/heads/central-p2p-dev3.1' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -204,9 +208,26 @@ jobs:
         with:
           name: packages-candidate-unverified
           path: delivery-packages
-      - run: |
+      - name: Verify exact candidate, fast-forward main, publish tested bytes
+        run: |
+          set -euo pipefail
           (cd delivery-packages && sha256sum -c SHA256SUMS)
-          tag="v3.0-central.1-dev.$CENTRAL_DEV_NUMBER"
-          gh release create "$tag" delivery-packages/*.rpm delivery-packages/*.deb delivery-packages/*.tar.gz delivery-packages/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$tag (Linux AMD64 test only)" --notes "Validated automated checks for CentOS 7, Debian 11/12 userland, CentOS 7 VM kernel 3.10/systemd 219 service and lifecycle checks, plus same-host multi-Edge TAP/AUTO, Community isolation, instance conflict, template unit and lifecycle gates. Physical system and ISP testing remain required; not Beta or production. See DEVELOPMENT_STATUS.md and deployment guides. Commit: $GITHUB_SHA. CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          base=049b7235e9636dc03db1565c3ddd2bd7f231db00
+          baseline=16cc570e125ab50ee76a147918e8cd02dbed4c74
+          tag=v3.0-central.3-dev.1
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/central-p2p-dev3.1" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "$repo/git/commits/$GITHUB_SHA" --jq '.parents[0].sha')" = "$base"
+          test "$(gh api "$repo/git/commits/$GITHUB_SHA" --jq '.parents[1].sha')" = "$baseline"
+          main="$(gh api "$repo/git/ref/heads/main" --jq .object.sha)"
+          test "$main" = "$base" || test "$main" = "$GITHUB_SHA"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace."; exit 1
+          fi
+          if [ "$main" = "$base" ]; then
+            gh api --method PATCH "$repo/git/refs/heads/main" -f sha="$GITHUB_SHA" -F force=false
+          fi
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          gh release create "$tag" delivery-packages/*.rpm delivery-packages/*.deb delivery-packages/*.tar.gz delivery-packages/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$tag (Linux AMD64 experimental P2P)" --notes "Experimental optional direct UDP, default relay-only, central Community/Edge/ACL authorization, short leases, authenticated rendezvous, peer data encryption and replay checks, relay fallback. Existing routes and ARP remain relay. All automated build, package, compatibility and P2P gates passed. Physical NAT/ISP and long-term soak pending. Direct data does not pass central inspection; revocation is lease-bounded. See docs/central-p2p.md. Commit: $GITHUB_SHA. CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
         env:
           GH_TOKEN: ${{ github.token }}

@@ -7,3 +7,10 @@ community=PrivateVPN
 ip=10.10.11.11
 key=<EDGE_PUBLIC_GRANT>
 enabled=true
+# Optional: use the Edge as a subnet router (server-authorized; Linux routes separately).
+# allowed-subnets=192.168.90.0/24,10.90.0.0/28
+# Optional planned downtime, daily Supernode local time.
+# planned-offline=00:30-05:30
+
+# Optional allow-p2p=true must be set in the community and both Edge sections.
+# Omitted settings are false.

@@ -155,3 +155,7 @@ dpkg -i 或新版 tar 的 sh install.sh upgrade。确认 --version、ldd 后启�
   AUTO 恢复有冷却和探测期，实际会重建 TAP，IP 固定但不保证无中断。
 - CentOS 7：收集 uname -r、systemctl --version、getconf GNU_LIBC_VERSION、
   journalctl 及 SELinux 日志；不要上传密钥。容器结果不代表 kernel 3.10/systemd 219 实机通过。
+
+## dev.2.2 candidate features
+
+See [central-dev2.2.md](central-dev2.2.md) for routing, ACL, CLI, history and rollback details. Existing configs and keys remain unchanged.

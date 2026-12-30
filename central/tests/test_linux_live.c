@@ -91,6 +91,19 @@ int main(int argc,char **argv) {
     memcpy(packet+12,b.a.ip,4);memcpy(packet+16,a.a.ip,4);memcpy(eth+14,packet,20);
     send_frame(&b,CENTRAL_MSG_DATA,eth,34);
     CHECK(read_frame(&a,buf,&m)&&m.type==CENTRAL_MSG_DATA&&m.length==20&&!memcmp(m.payload,packet,20));
+    /* Routed subnet-to-subnet across authenticated TCP/TAP and UDP/TAP
+     * adapter conversion without any wire-format change. */
+    const uint8_t subnet_a[]={192,168,20,7},subnet_b[]={10,0,0,3};
+    memcpy(packet+12,subnet_a,4);memcpy(packet+16,subnet_b,4);
+    send_frame(&a,CENTRAL_MSG_DATA,packet,20);
+    CHECK(read_frame(&b,buf,&m)&&m.length==34&&!memcmp(m.payload,b.a.mac,6)&&!memcmp(m.payload+14,packet,20));
+    memcpy(packet+12,subnet_b,4);memcpy(packet+16,subnet_a,4);memcpy(eth+14,packet,20);
+    send_frame(&b,CENTRAL_MSG_DATA,eth,34);
+    CHECK(read_frame(&a,buf,&m)&&m.length==20&&!memcmp(m.payload,packet,20));
+    control(argv[5],"route-get VPN 10.0.0.3","owner=two");
+    control(argv[5],"routes json","10.0.0.0/28");
+    control(argv[5],"list-json","remote_ip");
+    control(argv[5],"health-json","HEALTHY");
     /* Spoof both IPv4 and MAC; cross-community. */
     memcpy(packet+12,b.a.ip,4);memcpy(packet+16,c.a.ip,4);
     send_frame(&a,CENTRAL_MSG_DATA,packet,20);no_data(&c);
@@ -106,6 +119,17 @@ int main(int argc,char **argv) {
     control(argv[5],"statistics","source_ip=1");
     control(argv[5],"statistics","source_mac=1");
     control(argv[5],"statistics","community=1");
+    /* Healthy duplicate still rejected; after 30s inactivity, a newly
+     * authenticated transport can replace the old generation without waiting
+     * for the default 120s timeout. The prior channel is closed. */
+    sleep(31);
+    open_peer(&dup,argv[9],1,1);
+    CHECK(dup.a.ip[3]==a.a.ip[3]&&!memcmp(dup.a.mac,a.a.mac,6));
+    CHECK(!read_frame(&a,buf,&m));close_peer(&a);a=dup;
+    control(argv[5],"statistics","duplicate_rejections=2");
+    control(argv[5],"statistics","stale_replacements=1");
+    control(argv[5],"statistics","transport_switches=1");
+    control(argv[5],"status","online=3");
     CHECK(!rename(argv[6],argv[7]));control(argv[5],"reload","ERROR");
     control(argv[5],"status","online=3");
     CHECK(!rename(argv[8],argv[7]));control(argv[5],"reload","OK");

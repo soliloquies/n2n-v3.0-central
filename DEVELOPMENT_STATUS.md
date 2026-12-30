@@ -1,5 +1,19 @@
 # Development status
 
+## v3.0-central.2-dev.2 — candidate (2026-12-30)
+
+- Staged CLI/observability, IPv4 subnet ownership and stateless SRC/DST ACL, planned downtime, bounded asynchronously persisted history; see [candidate guide](docs/central-dev2.2.md).
+- Fixed missing transport change accounting across ordinary close/re-register. No new heartbeat/transport parameters.
+- Strict local GCC tests and authenticated routing/ACL/history tests passed; full management sockets/TAP blocked locally. CI on isolated central-dev2.2 branch must validate packaging/ABI, native network, old Edge and VM gates. No production deployment or automatic release.
+- RTT/loss/P95 and physical site-to-site/ISP/long soak remain unverified or deferred; history reports UNKNOWN for insufficient data.
+
+## v3.0-central.2-dev.1 stability candidate — 2026-12-28
+
+- Based on central `8bbb97d02420bcca717a5e2ad0042abe4b693f6a`, runtime `b6dc171f914c632ac3b0c2b70d9e6dc36f3c48c4` (dev.12).
+- Fixed shared TX slot, stale authenticated registration recovery and TAP lifecycle; new diagnostics and tests. See `docs/stability-dev2.md`.
+- Local strict GCC build, parser/wire/guard/authz, TLS/DTLS, queue and generation replacement, keygen and startup checks passed. Socket integration blocked by local SOCK_SEQPACKET restrictions; real TAP unavailable locally. GitHub delivery gates remain mandatory.
+- Existing AMD64 static OpenSSL / glibc 2.17 workflow uses verified dev.12 upgrade baseline; publishes dev.1 only after all gates pass. No claim of physical ISP or other-platform verification.
+
 ## Current delivery — v3.0-central.1-dev.12 (2026-12-26)
 
 - Status: **Long-term Testing — published Linux AMD64 development prerelease; pre-production, not Beta or production stable.**
@@ -163,3 +177,7 @@ User smoke test: AMD64 Debian package SHA256 and --version PASS on cloud host (D
 - CI 51895357733 / 6256c21: build/ASan/UBSan/upstream smoke, all three userlands, Debian 11/12 DEB/tar lifecycle/unit verification PASS. Debian 11 exact snapshot systemd 247.3-7+deb11u8 and libcap2 were checked against signed APT SHA256. CentOS 7 VM kernel 3.10.0-1160.80.1.el7, systemd 219, glibc 2.17, SELinux Enforcing: RPM and tar install/reinstall/remove, binary identity, credential preservation and unit verification PASS. VM service test failed to locate installed keygen on sudo PATH; use explicit program paths and document PATH. Re-run required; release remains blocked until all gates pass.
 
 - CI 51895753390 / 3c39291: all three userland checks, DEB/tar checks on Debian 11/12, build/ABI, sanitizers and upstream smoke PASS. CentOS 7 actual kernel 3.10 / systemd 219 VM with SELinux Enforcing passed RPM/tar lifecycle, unit verification, real TCP and UDP systemd service startup, fixed TAP assignment, reload, stop and all four configuration checksums after reinstall. Final restart verification hit a Type=simple listener-readiness race. Add bounded readiness checks requiring live ctl status and post-reinstall UDP Edge assignment; no release until re-run passes.
+
+## Optional P2P v3.0-central.3-dev.1 candidate
+
+Re-authorized by user. Local strict build, existing guard/authz/wire/config/routes/TLS tests and direct UDP socket/unit tests passed; Unix management socket and TAP gates must pass CI before merge and prerelease. Physical NAT/ISP/72h soak pending. See [design](docs/central-p2p.md).

@@ -10,8 +10,8 @@ int central_sessions_init(central_sessions *s,central_authz *a) {
     for(i=0;i<a->edge_count;++i) a->bindings[i].online=0;
     return 1;
 }
-uint64_t central_sessions_admit(central_sessions *s,const central_tls_policy *p,
-                                SSL *ssl,central_frame_kind kind) {
+uint64_t central_sessions_admit_replacing(central_sessions *s,const central_tls_policy *p,
+                                SSL *ssl,central_frame_kind kind,uint64_t expected) {
     size_t i,j;
     X509 *grant,*peer;
     int valid;
@@ -20,7 +20,7 @@ uint64_t central_sessions_admit(central_sessions *s,const central_tls_policy *p,
         return 0;
     i=central_tls_authenticated_peer(p,ssl);
     if (i>=s->snapshot->edge_count || !s->snapshot->bindings[i].enabled ||
-        s->live[i].channel) return 0;
+        (s->live[i].channel ? !expected||s->live[i].generation!=expected : expected!=0)) return 0;
     /* Independently compare the current grant, not just an old policy index. */
     grant=central_grant_decode(s->snapshot->edges[i].enrollment_key);
     peer=SSL_get1_peer_certificate(ssl);
@@ -32,6 +32,10 @@ uint64_t central_sessions_admit(central_sessions *s,const central_tls_policy *p,
     s->live[i].generation=s->next_generation++;
     s->snapshot->bindings[i].online=1;
     return s->live[i].generation;
+}
+uint64_t central_sessions_admit(central_sessions *s,const central_tls_policy *p,
+                                SSL *ssl,central_frame_kind kind) {
+    return central_sessions_admit_replacing(s,p,ssl,kind,0);
 }
 size_t central_sessions_assignment(const central_sessions *s,SSL *source,uint8_t *out,size_t cap) {
     size_t i;
@@ -79,6 +83,10 @@ int central_sessions_reload(central_sessions *s,central_authz *candidate,
         s->snapshot->bindings[i].online=0;
     }
     for(i=0;i<candidate->edge_count;++i) candidate->bindings[i].online=next[i].channel!=NULL;
+    /* Counters survive reload for exactly unchanged policies. */
+    for(i=0;i<candidate->routing.policy_count;i++)for(j=0;j<s->snapshot->routing.policy_count;j++)
+        if(!memcmp(&candidate->routing.policies[i],&s->snapshot->routing.policies[j],offsetof(central_acl,hits)))
+            candidate->routing.policies[i].hits=s->snapshot->routing.policies[j].hits;
     memcpy(s->live,next,sizeof(s->live));free(next);
     s->snapshot=candidate;*revoked_count=n;
     return 1;
@@ -92,8 +100,8 @@ central_guard_result central_sessions_dispatch(central_sessions *s,SSL *source,
     if(!s||!s->snapshot||!source) return CENTRAL_DROP_SESSION;
     for(i=0;i<s->snapshot->edge_count;++i) if(s->live[i].channel==source) break;
     if(i==s->snapshot->edge_count) return CENTRAL_DROP_SESSION;
-    r=central_guard_packet(s->snapshot->bindings,s->snapshot->edge_count,i,allowed,
-        s->live[i].kind,data,length,&out->packet);
+    r=central_guard_routed(s->snapshot->bindings,s->snapshot->edge_count,i,allowed,
+        s->live[i].kind,data,length,&s->snapshot->routing,&out->packet);
     if(r==CENTRAL_FORWARD_IPV4||r==CENTRAL_PROXY_ARP) {
         size_t dest=r==CENTRAL_PROXY_ARP?out->packet.arp_peer:out->packet.target;
         if(dest>=s->snapshot->edge_count||!s->live[dest].channel) {

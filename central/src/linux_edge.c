@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "linux_runtime.h"
+#include "linux_queue.h"
+#include "linux_p2p.h"
 #include <linux/if_tun.h>
 #include <net/if.h>
 #include <net/if_arp.h>
@@ -89,40 +91,162 @@ fail:
     close(fd);errno=saved;return -1;
 }
 typedef struct {
+    uint64_t id,expiry,deadline,seq,last_ping,ping_seq,last_pong,last_status;
+    uint8_t tx_key[32],rx_key[32];
+    p2p_replay replay;
+    central_binding remote;
+    struct sockaddr_in endpoint;
+} edge_pair;
+typedef struct {
+    int fd,hello;uint64_t reg_id,reg_seq,last_reg;
+    struct sockaddr_in server;
+    uint8_t reg_key[32];
+    edge_pair pairs[P2P_EDGE_PAIRS];
+} edge_p2p;
+typedef struct {
     int tap,assigned,udp,tap_failed;
     const char *interface;
     central_assignment assignment;
     uint64_t ping,last_pong;
     unsigned samples,losses,consecutive;int pending;
     uint8_t probe[8];
+    edge_p2p p2p;
 } edge_state;
+static central_binding p2p_local(const edge_state *e) {
+    central_binding b={0};memcpy(b.ip,e->assignment.ip,4);memcpy(b.mac,e->assignment.mac,6);return b;
+}
+static int p2p_active(const edge_pair *p) {
+    return p->id&&now_sec()<p->deadline&&(uint64_t)time(NULL)<p->expiry;
+}
+static int p2p_ready(const edge_pair *p) {
+    return p2p_active(p)&&p->last_pong&&now_sec()-p->last_pong<=P2P_READY;
+}
+static int p2p_edge_hello(edge_state *e,const uint8_t *v) {
+    edge_p2p *p=&e->p2p;
+    uint64_t id=p2p_get64(v);unsigned port=((unsigned)v[8]<<8)|v[9];
+    if(!id||!port)return 0;
+    if(p->hello)return id==p->reg_id&&port==ntohs(p->server.sin_port)&&!CRYPTO_memcmp(p->reg_key,v+10,32);
+    p->fd=p2p_socket("0.0.0.0",0);
+    if(p->fd<0)return 1; /* Optional acceleration; relay remains available. */
+    p->reg_id=id;p->server.sin_port=htons((uint16_t)port);memcpy(p->reg_key,v+10,32);
+    p->hello=1;return 1;
+}
+static int p2p_edge_grant(edge_state *e,const uint8_t *v) {
+    edge_p2p *p=&e->p2p;edge_pair *slot=NULL;
+    uint64_t id=p2p_get64(v),expiry=p2p_get64(v+8),wall=(uint64_t)time(NULL),t=now_sec();
+    struct sockaddr_in endpoint={0};endpoint.sin_family=AF_INET;
+    memcpy(&endpoint.sin_addr,v+26,4);memcpy(&endpoint.sin_port,v+30,2);
+    if(!p->hello||!id||expiry<=wall||expiry-wall>P2P_LEASE||!p2p_endpoint_valid(&endpoint)||
+       !central_valid_mac(v+20)||!memcmp(e->assignment.ip,v+16,4)||!memcmp(e->assignment.mac,v+20,6))return 1;
+    for(size_t i=0;i<P2P_EDGE_PAIRS;i++){
+        edge_pair *q=&p->pairs[i];
+        if(q->id&&!memcmp(q->remote.ip,v+16,4)){slot=q;break;}
+        if(!q->id&&!slot)slot=q;
+    }
+    if(!slot||slot->id>id)return 1;
+    if(slot->id==id){
+        if(expiry<=slot->expiry)return 1;
+        if(memcmp(slot->remote.mac,v+20,6)||!p2p_endpoint_equal(&slot->endpoint,&endpoint)||
+           CRYPTO_memcmp(slot->tx_key,v+32,32)||CRYPTO_memcmp(slot->rx_key,v+64,32))return 0;
+    }else{
+        OPENSSL_cleanse(slot,sizeof(*slot));slot->id=id;
+        memcpy(slot->remote.ip,v+16,4);memcpy(slot->remote.mac,v+20,6);
+        memcpy(slot->tx_key,v+32,32);memcpy(slot->rx_key,v+64,32);slot->endpoint=endpoint;
+    }
+    slot->expiry=expiry;slot->deadline=t+(expiry-wall);return 1;
+}
+static int p2p_send(edge_p2p *p,edge_pair *q,uint8_t type,const uint8_t *body,size_t n) {
+    uint8_t wire[P2P_MAX_PACKET];
+    if(!p2p_active(q)||p->fd<0||q->seq==UINT64_MAX)return 0;
+    size_t bytes=p2p_seal(wire,sizeof(wire),q->id,++q->seq,type,q->tx_key,body,n);
+    return bytes&&sendto(p->fd,wire,bytes,MSG_DONTWAIT,(struct sockaddr*)&q->endpoint,sizeof(q->endpoint))==(ssize_t)bytes;
+}
+static void p2p_edge_receive(edge_state *e) {
+    uint8_t wire[P2P_MAX_PACKET+1],body[CENTRAL_WIRE_PAYLOAD],type;size_t n;
+    struct sockaddr_in from={0};socklen_t len=sizeof(from);
+    ssize_t bytes=recvfrom(e->p2p.fd,wire,sizeof(wire),0,(struct sockaddr*)&from,&len);
+    if(bytes<(ssize_t)(P2P_HEADER+P2P_TAG)||bytes>(ssize_t)P2P_MAX_PACKET||memcmp(wire,"N2PD",4))return;
+    uint64_t id=p2p_get64(wire+4);
+    for(size_t i=0;i<P2P_EDGE_PAIRS;i++){
+        edge_pair *q=&e->p2p.pairs[i];
+        if(q->id!=id||!p2p_active(q)||!p2p_endpoint_equal(&from,&q->endpoint))continue;
+        if(!p2p_open(wire,(size_t)bytes,id,q->rx_key,&q->replay,&type,body,&n))return;
+        if(type==P2P_PING&&n==8)(void)p2p_send(&e->p2p,q,P2P_PONG,body,8);
+        else if(type==P2P_PONG&&n==8&&p2p_get64(body)==q->ping_seq)q->last_pong=now_sec();
+        else if(type==P2P_DATA){
+            central_binding local=p2p_local(e);
+            if(p2p_frame(&q->remote,&local,body,n))(void)write(e->tap,body,n);
+        }
+        OPENSSL_cleanse(body,sizeof(body));return;
+    }
+}
+static void p2p_edge_tick(edge_state *e,central_tx_queue *queue) {
+    edge_p2p *p=&e->p2p;uint64_t t=now_sec();
+    if(!p->hello||p->fd<0)return;
+    if(!p->last_reg||t-p->last_reg>=2){
+        uint8_t wire[P2P_REG_SIZE];p->last_reg=t;
+        if(p->reg_seq!=UINT64_MAX&&p2p_register_packet(wire,p->reg_id,++p->reg_seq,p->reg_key))
+            (void)sendto(p->fd,wire,sizeof(wire),MSG_DONTWAIT,(struct sockaddr*)&p->server,sizeof(p->server));
+    }
+    for(size_t i=0;i<P2P_EDGE_PAIRS;i++){
+        edge_pair *q=&p->pairs[i];uint8_t payload[9],wire[CENTRAL_WIRE_MAX];
+        if(!p2p_active(q))continue;
+        if(!q->last_ping||t-q->last_ping>=1){
+            q->last_ping=t;q->ping_seq=q->seq+1;p2p_put64(payload,q->ping_seq);
+            (void)p2p_send(p,q,P2P_PING,payload,8);
+        }
+        if((!q->last_status||t-q->last_status>=2)&&queue->cn<CENTRAL_CONTROL_SLOTS){
+            p2p_put64(payload,q->id);payload[8]=(uint8_t)p2p_ready(q);
+            size_t n=central_wire_encode(CENTRAL_MSG_P2P_STATUS,payload,9,wire,sizeof(wire));
+            if(tx_push(queue,wire,n,NULL))q->last_status=t;
+        }
+    }
+}
+static int p2p_edge_forward(edge_state *e,const uint8_t *frame,size_t n) {
+    if(!e->p2p.hello)return 0;
+    central_binding local=p2p_local(e);
+    for(size_t i=0;i<P2P_EDGE_PAIRS;i++){
+        edge_pair *q=&e->p2p.pairs[i];
+        if(!p2p_ready(q)||!p2p_frame(&local,&q->remote,frame,n))continue;
+        return p2p_send(&e->p2p,q,P2P_DATA,frame,n);
+    }
+    return 0;
+}
+static int same_assignment(const central_assignment *a,const central_assignment *b) {
+    return a->prefix==b->prefix&&!memcmp(a->ip,b->ip,4)&&!memcmp(a->mac,b->mac,6)&&
+           !strcmp(a->community,b->community);
+}
 static int receive(void *arg,const central_message *m) {
     edge_state *e=arg;
     if(!e->assigned) {
-        if(!central_wire_decode_assignment(m,&e->assignment))return 0;
+        central_assignment a;
         char actual[IFNAMSIZ];
-        e->tap=open_tap(&e->assignment,e->interface,actual);
-        if(e->tap<0){
-            fprintf(stderr,"cannot create/configure exclusive TAP %s (interface may already exist): %s\n",
-                    e->interface,strerror(errno));
-            e->tap_failed=1;return 0;
+        if(!central_wire_decode_assignment(m,&a))return 0;
+        if(e->tap>=0&&same_assignment(&a,&e->assignment)) {
+            fprintf(stderr,"reconnected; retaining TAP and assigned address\n");
+        }else{
+            if(e->tap>=0){close(e->tap);e->tap=-1;}
+            e->tap=open_tap(&a,e->interface,actual);
+            if(e->tap<0){
+                fprintf(stderr,"cannot create/configure exclusive TAP %s: %s\n",e->interface,strerror(errno));
+                e->tap_failed=1;return 0;
+            }
+            fprintf(stderr,"assigned %u.%u.%u.%u/%u community=%s interface=%s\n",
+                a.ip[0],a.ip[1],a.ip[2],a.ip[3],a.prefix,a.community,actual);
         }
-        e->assigned=1;e->last_pong=now_sec();
-        fprintf(stderr,"assigned %u.%u.%u.%u/%u community=%s interface=%s\n",
-            e->assignment.ip[0],e->assignment.ip[1],e->assignment.ip[2],e->assignment.ip[3],
-            e->assignment.prefix,e->assignment.community,actual);
+        e->assignment=a;e->assigned=1;e->last_pong=now_sec();
         return 1;
     }
     if(e->udp&&m->type==CENTRAL_MSG_ASSIGN) {
         central_assignment a;
-        return central_wire_decode_assignment(m,&a)&&a.prefix==e->assignment.prefix&&
-               !memcmp(a.ip,e->assignment.ip,4)&&!memcmp(a.mac,e->assignment.mac,6)&&
-               !strcmp(a.community,e->assignment.community);
+        return central_wire_decode_assignment(m,&a)&&same_assignment(&a,&e->assignment);
     }
     if(m->type==CENTRAL_MSG_PONG) {
         if(e->pending&&!memcmp(m->payload,e->probe,8)) {e->last_pong=now_sec();e->pending=0;e->consecutive=0;}
         return 1;
     }
+    if(m->type==CENTRAL_MSG_P2P_HELLO)return p2p_edge_hello(e,m->payload);
+    if(m->type==CENTRAL_MSG_P2P_GRANT)return p2p_edge_grant(e,m->payload);
     if(m->type==CENTRAL_MSG_DATA) {
         if(m->length<14||memcmp(m->payload,e->assignment.mac,6)||
            m->payload[12]!=8||(m->payload[13]!=0&&m->payload[13]!=6))return 0;
@@ -186,28 +310,36 @@ static int probe_step(recovery *p,central_edge_candidate *cfg) {
     }
     return 0;
 }
-static int run(central_edge_candidate *cfg,int udp,int *recovered) {
+static int run(central_edge_candidate *cfg,int udp,int *recovered,edge_state *persistent) {
     struct sockaddr_in peer={0};
     const central_tls_policy *policy=udp?&cfg->udp:&cfg->tcp;
     int fd=connect_peer(&cfg->config,udp,&peer),r,read_wait=POLLIN,write_wait=0;
-    SSL *ssl=NULL;edge_state e={0}; e.tap=-1; e.udp=udp; e.interface=cfg->config.interface;
+    SSL *ssl=NULL;edge_state e={0}; e.tap=persistent->tap; e.assignment=persistent->assignment; e.udp=udp; e.interface=cfg->config.interface;
     uint8_t rx[CENTRAL_WIRE_MAX+1],tx[CENTRAL_WIRE_MAX],frame[CENTRAL_WIRE_PAYLOAD+1],kind=0;
-    central_wire_stream stream={0};size_t txlen=0;
+    central_wire_stream stream={0};central_tx_queue queue={0};size_t txlen=0;
     recovery probe={0}; probe.fd=-1;uint64_t next_probe=now_sec()+120;
-    uint64_t start=now_sec(),last_register=start;
+    uint64_t start=now_sec(),last_register=start,last_cap=0;
+    e.p2p.fd=-1;e.p2p.server=peer;
     if(fd<0)return 0;
+    socklen_t peer_len=sizeof(peer);
+    if(getpeername(fd,(struct sockaddr*)&peer,&peer_len)){close(fd);return 0;}
+    e.p2p.server=peer;
     ssl=SSL_new(policy->ctx);
     if(!ssl||!(udp?setup_dtls(ssl,fd,&peer):SSL_set_fd(ssl,fd))||!handshake(ssl,fd,udp)||
        central_tls_authenticated_peer(policy,ssl)==SIZE_MAX)goto done;
     start=last_register=now_sec();
     txlen=central_wire_encode(CENTRAL_MSG_REGISTER,&kind,1,tx,sizeof(tx));
+    if(!tx_push(&queue,tx,txlen,NULL))goto done;
     while(!stopping) {
         uint64_t t=now_sec();
-        short net=write_wait?(short)write_wait:(short)(read_wait|(txlen?POLLOUT:0));
-        struct pollfd p[2]={{fd,net,0},{e.tap,(!txlen&&!write_wait)?POLLIN:0,0}};
+        short net=write_wait?(short)write_wait:(short)(read_wait|(tx_pending(&queue)?POLLOUT:0));
+        struct pollfd p[3]={{fd,net,0},{e.assigned?e.tap:-1,(!write_wait&&queue.dn<CENTRAL_DATA_SLOTS)?POLLIN:0,0},{e.p2p.fd,POLLIN,0}};
+        if(e.assigned)p2p_edge_tick(&e,&queue);
+        if(tx_pending(&queue)&&!write_wait)p[0].events|=POLLOUT;
         if((!e.assigned&&t-start>=(udp?5u:20u))||(e.assigned&&t-e.last_pong>=30))break;
-        if(udp&&!e.assigned&&!txlen&&t-last_register>=1) {
+        if(udp&&!e.assigned&&!queue.cn&&t-last_register>=1) {
             last_register=t;txlen=central_wire_encode(CENTRAL_MSG_REGISTER,&kind,1,tx,sizeof(tx));
+            if(!tx_push(&queue,tx,txlen,NULL))break;
             p[0].events|=POLLOUT;
         }
         if(e.assigned&&!udp&&cfg->config.transport==CENTRAL_AUTO) {
@@ -223,7 +355,7 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered) {
                 }
             }
         }
-        if(e.assigned&&!txlen&&t-e.ping>=(udp?2u:10u)) {
+        if(e.assigned&&!queue.cn&&t-e.ping>=(udp?2u:10u)) {
             if(udp) {
                 if(e.ping) {
                     e.samples++;
@@ -234,14 +366,21 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered) {
             }
             e.ping=t;e.pending=1;if(RAND_bytes(e.probe,sizeof(e.probe))!=1)break;
             txlen=central_wire_encode(CENTRAL_MSG_PING,e.probe,8,tx,sizeof(tx));
+            if(!tx_push(&queue,tx,txlen,NULL))break;
             p[0].events|=POLLOUT;p[1].events=0;
         }
-        r=poll(p,2,!write_wait&&SSL_pending(ssl)?0:250);
+        /* Separate capability probe from random heartbeat challenge. */
+        if(e.assigned&&!e.p2p.hello&&(!last_cap||t-last_cap>=10)&&queue.cn<CENTRAL_CONTROL_SLOTS){
+            last_cap=t;txlen=central_wire_encode(CENTRAL_MSG_PING,p2p_cap,8,tx,sizeof(tx));
+            if(tx_push(&queue,tx,txlen,NULL))p[0].events|=POLLOUT;
+        }
+        r=poll(p,3,!write_wait&&SSL_pending(ssl)?0:250);
         if(r<0){if(errno==EINTR)continue;break;}
         if((p[0].revents|p[1].revents)&(POLLERR|POLLHUP|POLLNVAL))break;
-        if(txlen&&read_wait!=POLLOUT&&(!write_wait||(p[0].revents&write_wait))) {
-            ERR_clear_error();r=SSL_write(ssl,tx,(int)txlen);
-            if(r==(int)txlen){txlen=0;write_wait=0;}
+        if(tx_pending(&queue)&&read_wait!=POLLOUT&&(!write_wait||(p[0].revents&write_wait))) {
+            central_tx_item *item=tx_front(&queue);
+            ERR_clear_error();r=SSL_write(ssl,item->wire,(int)item->length);
+            if(r==(int)item->length){tx_pop(&queue);write_wait=0;}
             else if(r>0||!(write_wait=want(ssl,r)))break;
         }
         if(write_wait)continue;
@@ -256,16 +395,22 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered) {
             }
             else if(!(read_wait=want(ssl,r)))break;
         }
-        if(e.assigned&&!txlen&&(p[1].revents&POLLIN)) {
+        if(e.assigned&&(p[2].revents&POLLIN))p2p_edge_receive(&e);
+        if(e.assigned&&queue.dn<CENTRAL_DATA_SLOTS&&(p[1].revents&POLLIN)) {
             ssize_t n=read(e.tap,frame,sizeof(frame));
             if(n<0){if(errno!=EAGAIN&&errno!=EINTR)break;}
-            else if(n>=20&&(size_t)n<=CENTRAL_WIRE_PAYLOAD&&frame[12]==8&&(frame[13]==0||frame[13]==6))
+            else if(n>=20&&(size_t)n<=CENTRAL_WIRE_PAYLOAD&&frame[12]==8&&(frame[13]==0||frame[13]==6)) {
+                if(p2p_edge_forward(&e,frame,(size_t)n))continue;
                 txlen=central_wire_encode(CENTRAL_MSG_DATA,frame,(size_t)n,tx,sizeof(tx));
+                if(!tx_push(&queue,tx,txlen,NULL))break;
+            }
         }
     }
 done:
+    if(e.p2p.fd>=0)close(e.p2p.fd);
+    OPENSSL_cleanse(&e.p2p,sizeof(e.p2p));
     probe_close(&probe);
-    if(e.tap>=0)close(e.tap);
+    persistent->tap=e.tap;persistent->assignment=e.assignment;
     if(ssl&&SSL_is_init_finished(ssl)&&!write_wait)(void)SSL_shutdown(ssl);
     SSL_free(ssl);close(fd);return e.tap_failed?-1:e.assigned;
 }
@@ -280,18 +425,20 @@ int main(int argc,char **argv) {
         central_edge_candidate_free(cfg);return 2;
     }
     int udp=cfg->config.transport!=CENTRAL_TCP,exit_code=0;
+    edge_state persistent={0};persistent.tap=-1;
     signal(SIGPIPE,SIG_IGN);signal(SIGTERM,sig);signal(SIGINT,sig);
     while(!stopping) {
         fprintf(stderr,"connecting via %s\n",udp?"udp":"tcp");
         int recovered=0;
-        int result=run(cfg,udp,&recovered);
+        int result=run(cfg,udp,&recovered,&persistent);
         if(result<0){exit_code=2;break;}
         if(result)backoff=1;
         /* Initial automatic fallback. A new authenticated session still must
          * pass the server's duplicate-session rule. No unauthenticated fallback. */
-        if(cfg->config.transport==CENTRAL_AUTO) {if(udp)udp=0;else if(recovered)udp=1;}
+        if(cfg->config.transport==CENTRAL_AUTO) {if(udp)udp=0;else if(recovered||!result)udp=1;}
         if(!stopping){fprintf(stderr,"disconnected; retry in %u seconds\n",backoff);sleep(backoff);}
         if(backoff<30)backoff=backoff>15?30:backoff*2;
     }
+    if(persistent.tap>=0)close(persistent.tap);
     central_edge_candidate_free(cfg);return exit_code;
 }

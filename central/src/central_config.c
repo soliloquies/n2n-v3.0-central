@@ -86,7 +86,7 @@ static char *trim(char *s) {
 static const char *const server_fields[]={
     "listen","port","edge-config","server-key-file","allow-tcp","allow-udp",
     "allow-edge-to-edge","allow-ipv6","single-session","session-timeout",
-    "management-transport","log-level"
+    "management-transport","log-level","history-days","allow-p2p","p2p-port"
 };
 static const char *const edge_fields[]={"server","key","transport","interface"};
 
@@ -110,6 +110,9 @@ static int server_field(central_server_config *s,size_t i,const char *v) {
         else if(!strcmp(v,"debug")) s->log_level=CENTRAL_LOG_DEBUG;
         else return 0;
         return 1;
+    case 12:return scalar(v,1,90,&s->history_days);
+    case 13:return boolean(v,&s->allow_p2p);
+    case 14:return scalar(v,1,65535,&s->p2p_port);
     default:return 0;
     }
 }
@@ -172,6 +175,7 @@ static int parse(const char *data,size_t len,central_server_config *s,central_ed
         seen|=1u<<i;
         if(!(s?server_field(s,i,v):edge_field(e,i,v))) FAIL("invalid or unsupported setting");
     }
+    if(s&&s->allow_p2p&&s->p2p_port==s->port) FAIL("P2P rendezvous requires a separate UDP port");
     if(s&&!s->allow_tcp&&!s->allow_udp) FAIL("at least one transport required");
     if(e&&(seen&3u)!=3u) FAIL("server and key required");
 done:
@@ -189,7 +193,7 @@ int central_server_config_parse(const char *data,size_t len,central_server_confi
     memcpy(s.edge_config,"/etc/n2n-central/edges.conf",sizeof("/etc/n2n-central/edges.conf"));
     memcpy(s.server_key_file,"/etc/n2n-central/server.key",sizeof("/etc/n2n-central/server.key"));
     s.port=57654;s.session_timeout=120;s.allow_tcp=1;s.allow_udp=1;s.allow_edge_to_edge=1;
-    s.log_level=CENTRAL_LOG_INFO;
+    s.log_level=CENTRAL_LOG_INFO;s.history_days=30;s.p2p_port=57655;
     if(!parse(data,len,&s,NULL,line,reason)) return 0;
     *out=s;return 1;
 }

@@ -1,23 +1,46 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "linux_runtime.h"
+#include "linux_queue.h"
+#include "linux_history.h"
+#include "linux_p2p.h"
 #define MAX_CLIENTS (CENTRAL_MAX_EDGES+64u)
 #define HANDSHAKE_TIMEOUT 10u
 typedef struct {
     int fd,ready,dead,hs_wait,read_wait,write_wait,udp,kind,probe;
+    char edge_id[64],community[64];
+    const char *reason;
+    uint64_t last_violation;
     SSL *ssl;
     uint64_t started,last,generation,rx_packets,tx_packets,rxbytes,txbytes,violations;
     central_wire_stream stream;
-    uint8_t rx[CENTRAL_WIRE_MAX+1],tx[CENTRAL_WIRE_MAX];
-    size_t txlen;
-    central_dispatch route;
+    uint8_t rx[CENTRAL_WIRE_MAX+1];
+    central_tx_queue queue;
+    int p2p_capable;
+    uint8_t p2p_secret[32];
+    uint64_t p2p_seq,p2p_seen;
+    struct sockaddr_in p2p_endpoint;
 } client;
+typedef struct {
+    uint64_t id,gen[2],renew,expires,reported[2];
+    uint8_t key[2][32];
+    struct sockaddr_in endpoint[2];
+} p2p_pair;
+typedef struct {
+    char id[64];int ever,udp,local;
+    uint64_t registrations,reconnects,switches,disconnects;
+    const char *last_reason;
+} observation;
 typedef struct {
     central_server_candidate *cfg;
     central_sessions sessions;
     client clients[MAX_CLIENTS];
-    uint64_t drops[ CENTRAL_PROXY_ARP+1 ],queue_drops,auth_fail,rx,tx,rxbytes,txbytes,start;
+    uint64_t drops[ CENTRAL_PROXY_ARP+1 ],queue_drops,control_drops,data_drops,stale_drops,duplicate_rejections,replacements,transport_switches,session_timeouts,auth_fail,rx,tx,rxbytes,txbytes,start;
     const char *path;
-    int reload_ok;
+    int reload_ok,history_fd,history_enabled;pid_t history_child;
+    uint64_t history_drops,last_sample,last_auth_event;
+    observation obs[CENTRAL_MAX_EDGES];
+    int p2p_fd;uint64_t p2p_next,p2p_tick_at;
+    p2p_pair pairs[P2P_MAX_PAIRS];
 } server;
 typedef struct {server *s;client *c;} context;
 static volatile sig_atomic_t stopping,reloading;
@@ -42,21 +65,183 @@ static const central_tls_policy *policy(server *s,client *c) {
     return c->udp?&s->cfg->udp:&s->cfg->tcp;
 }
 static void sig(int n) {if(n==SIGHUP)reloading=1;else stopping=1;}
+static observation *observe(server *s,const char *id) {
+    size_t i;observation *empty=NULL;
+    for(i=0;i<CENTRAL_MAX_EDGES;i++){
+        if(!strcmp(s->obs[i].id,id))return &s->obs[i];
+        if(!s->obs[i].id[0]&&!empty)empty=&s->obs[i];
+    }
+    if(empty)snprintf(empty->id,sizeof(empty->id),"%s",id);
+    return empty;
+}
+static int is_planned(server *s,const char *id,time_t t) {
+    if(!s->cfg)return 0;
+    for(size_t i=0;i<s->cfg->authz->edge_count;i++)
+        if(!strcmp(s->cfg->authz->edges[i].id,id))return planned_now(&s->cfg->authz->edges[i],t);
+    return 0;
+}
+static void event(server *s,const char *kind,const client *c,const char *reason) {
+    char row[HISTORY_ROW];time_t t=time(NULL);
+    int n=snprintf(row,sizeof(row),"%lld E %s %s %s %s %llu %d %s\n",
+        (long long)t,kind,c&&c->edge_id[0]?c->edge_id:"-",c&&c->community[0]?c->community:"-",
+        c?(c->udp?"udp":"tcp"):"-",(unsigned long long)(c?c->generation:0),
+        c&&c->edge_id[0]?is_planned(s,c->edge_id,t):0,reason);
+    if(s->history_enabled&&n>0&&(size_t)n<sizeof(row)&&!history_emit(s->history_fd,row))s->history_drops++;
+}
+static void authentication_failure(server *s,client *c,const char *reason) {
+    s->auth_fail++;
+    if(now_sec()-s->last_auth_event>=10){event(s,"auth_failure",c,reason);s->last_auth_event=now_sec();}
+}
 static void close_client(server *s,client *c) {
     if(c->fd<0)return;
+    if(c->generation&&c->edge_id[0]) {
+        observation *o=observe(s,c->edge_id);
+        if(o){o->disconnects++;o->last_reason=c->reason?c->reason:"unknown";}
+        event(s,"disconnect",c,c->reason?c->reason:"unknown");
+    }
+    for(size_t i=0;i<P2P_MAX_PAIRS;i++)if(s->pairs[i].id&&
+        (s->pairs[i].gen[0]==c->generation||s->pairs[i].gen[1]==c->generation))
+        OPENSSL_cleanse(&s->pairs[i],sizeof(s->pairs[i]));
     central_sessions_disconnect(&s->sessions,c->generation);
-    SSL_free(c->ssl);close(c->fd);memset(c,0,sizeof(*c));c->fd=-1;
+    SSL_free(c->ssl);close(c->fd);OPENSSL_cleanse(c,sizeof(*c));c->fd=-1;
 }
 static client *find_client(server *s,SSL *ssl) {
     size_t i;
     for(i=0;i<MAX_CLIENTS;i++)if(s->clients[i].fd>=0&&s->clients[i].ssl==ssl&&!s->clients[i].dead)return &s->clients[i];
     return NULL;
 }
-static int enqueue(client *c,const uint8_t *data,size_t len,const central_dispatch *route) {
-    if(c->txlen||!len||len>sizeof(c->tx))return 0;
-    memcpy(c->tx,data,len);c->txlen=len;
-    if(route)c->route=*route;else memset(&c->route,0,sizeof(c->route));
-    return 1;
+static unsigned remote_endpoint(const client *c,char address[INET_ADDRSTRLEN]) {
+    struct sockaddr_in a;socklen_t len=sizeof(a);
+    strcpy(address,"N/A");
+    if(c&&!getpeername(c->fd,(struct sockaddr *)&a,&len)&&a.sin_family==AF_INET) {
+        (void)inet_ntop(AF_INET,&a.sin_addr,address,INET_ADDRSTRLEN);return ntohs(a.sin_port);
+    }
+    return 0;
+}
+static void sample_history(server *s) {
+    uint64_t t=now_sec();time_t wall=time(NULL);char row[HISTORY_ROW];
+    if(s->last_sample&&t-s->last_sample<60)return;
+    s->last_sample=t;
+    if(!s->history_enabled)return;
+    if(s->history_child>0&&waitpid(s->history_child,NULL,WNOHANG)==s->history_child) {
+        s->history_child=0;if(s->history_fd>=0)close(s->history_fd);s->history_fd=-1;
+        s->history_drops++;fprintf(stderr,"history writer stopped; relay continues\n");
+    }
+    for(size_t i=0;i<s->cfg->authz->edge_count;i++) {
+        central_edge_auth *e=&s->cfg->authz->edges[i];client *c=find_client(s,s->sessions.live[i].channel);
+        if(!s->cfg->authz->bindings[i].enabled)continue;
+        observation *o=observe(s,e->id);
+        int n=snprintf(row,sizeof(row),"%lld S %s %s %d %d %s %llu %llu %llu %llu %llu %llu %llu %d\n",
+          (long long)wall,e->id,e->community_name,c!=NULL,planned_now(e,wall),c?(c->udp?"udp":"tcp"):"-",
+          (unsigned long long)(c?c->generation:0),(unsigned long long)(c?t-c->started:0),
+          (unsigned long long)(c?c->rx_packets:0),(unsigned long long)(c?c->tx_packets:0),
+          (unsigned long long)(c?c->rxbytes:0),(unsigned long long)(c?c->txbytes:0),
+          (unsigned long long)(c?c->violations:0),o?o->local:0);
+        if(s->history_enabled&&n>0&&(size_t)n<sizeof(row)&&!history_emit(s->history_fd,row))s->history_drops++;
+    }
+}
+static int enqueue(server *s,client *c,const uint8_t *data,size_t len,const central_dispatch *route) {
+    if(c&&tx_push(&c->queue,data,len,route))return 1;
+    s->queue_drops++;
+    if(route)s->data_drops++;else s->control_drops++;
+    return 0;
+}
+static client *p2p_by_generation(server *s,uint64_t generation,size_t *index) {
+    if(!generation)return NULL;
+    for(size_t i=0;i<s->cfg->authz->edge_count;i++)if(s->sessions.live[i].generation==generation) {
+        *index=i;return find_client(s,s->sessions.live[i].channel);
+    }
+    return NULL;
+}
+static int p2p_eligible(server *s,client *c) {
+    size_t i=0;
+    if(!s->cfg->config.allow_p2p||!s->cfg->config.allow_edge_to_edge||s->p2p_fd<0||
+       c->kind!=CENTRAL_ETHERNET||!c->generation||p2p_by_generation(s,c->generation,&i)!=c)return 0;
+    central_authz *a=s->cfg->authz;
+    return a->edges[i].allow_p2p&&a->communities[a->bindings[i].community-1].allow_p2p;
+}
+static void p2p_hello(server *s,client *c) {
+    uint8_t payload[42],wire[CENTRAL_WIRE_MAX];
+    if(!p2p_eligible(s,c)||c->queue.cn>=CENTRAL_CONTROL_SLOTS)return;
+    if(!c->p2p_capable){
+        if(RAND_bytes(c->p2p_secret,sizeof(c->p2p_secret))!=1)return;
+        c->p2p_capable=1;
+    }
+    p2p_put64(payload,c->generation);payload[8]=(uint8_t)(s->cfg->config.p2p_port>>8);
+    payload[9]=(uint8_t)s->cfg->config.p2p_port;memcpy(payload+10,c->p2p_secret,32);
+    size_t n=central_wire_encode(CENTRAL_MSG_P2P_HELLO,payload,sizeof(payload),wire,sizeof(wire));
+    (void)tx_push(&c->queue,wire,n,NULL);
+    OPENSSL_cleanse(payload,sizeof(payload));OPENSSL_cleanse(wire,sizeof(wire));
+}
+static void p2p_rendezvous(server *s) {
+    uint8_t packet[P2P_REG_SIZE+1];struct sockaddr_in from={0};socklen_t len=sizeof(from);size_t i=0;
+    ssize_t n=recvfrom(s->p2p_fd,packet,sizeof(packet),0,(struct sockaddr*)&from,&len);
+    if(n!=P2P_REG_SIZE||!p2p_endpoint_valid(&from))return;
+    client *c=p2p_by_generation(s,p2p_get64(packet+4),&i);
+    struct sockaddr_in control={0};socklen_t control_len=sizeof(control);
+    /* Prevent a credential holder from advertising arbitrary third-party
+     * addresses; different control/data egress IPs conservatively relay. */
+    if(!c||getpeername(c->fd,(struct sockaddr*)&control,&control_len)||
+       control.sin_family!=AF_INET||control.sin_addr.s_addr!=from.sin_addr.s_addr||!c->p2p_capable||!p2p_eligible(s,c)||
+       !p2p_register_valid(packet,(size_t)n,c->generation,c->p2p_seq,c->p2p_secret))return;
+    c->p2p_seq=p2p_get64(packet+12);c->p2p_seen=now_sec();c->p2p_endpoint=from;
+}
+static int p2p_live_pair(server *s,p2p_pair *p,client *c[2],size_t i[2]) {
+    uint64_t t=now_sec();
+    for(unsigned j=0;j<2;j++){
+        c[j]=p2p_by_generation(s,p->gen[j],&i[j]);
+        if(!c[j]||!c[j]->p2p_capable||!c[j]->p2p_seen||t-c[j]->p2p_seen> P2P_LEASE||t-c[j]->last>P2P_LEASE||
+           !p2p_endpoint_equal(&c[j]->p2p_endpoint,&p->endpoint[j]))return 0;
+    }
+    return p2p_pair_allowed(s->cfg->authz,i[0],i[1],s->cfg->config.allow_p2p,s->cfg->config.allow_edge_to_edge);
+}
+static int p2p_grant(server *s,p2p_pair *p,client *c[2],size_t i[2]) {
+    uint8_t payload[96],wire[CENTRAL_WIRE_MAX];uint64_t expiry=(uint64_t)time(NULL)+P2P_LEASE;
+    if(c[0]->queue.cn>=CENTRAL_CONTROL_SLOTS||c[1]->queue.cn>=CENTRAL_CONTROL_SLOTS)return 0;
+    for(unsigned j=0;j<2;j++){
+        unsigned k=1-j;central_binding *b=&s->cfg->authz->bindings[i[k]];
+        p2p_put64(payload,p->id);p2p_put64(payload+8,expiry);
+        memcpy(payload+16,b->ip,4);memcpy(payload+20,b->mac,6);
+        memcpy(payload+26,&p->endpoint[k].sin_addr,4);memcpy(payload+30,&p->endpoint[k].sin_port,2);
+        memcpy(payload+32,p->key[j],32);memcpy(payload+64,p->key[k],32);
+        size_t n=central_wire_encode(CENTRAL_MSG_P2P_GRANT,payload,sizeof(payload),wire,sizeof(wire));
+        (void)tx_push(&c[j]->queue,wire,n,NULL);
+    }
+    OPENSSL_cleanse(payload,sizeof(payload));OPENSSL_cleanse(wire,sizeof(wire));
+    p->renew=now_sec()+P2P_REFRESH;p->expires=expiry;return 1;
+}
+static void p2p_offer(server *s,client *a,client *b,const central_guard_decision *d,const uint8_t *frame,size_t n) {
+    p2p_pair *p=NULL;client *c[2]={a,b};size_t i[2];
+    if(!a||!b||!p2p_eligible(s,a)||!p2p_eligible(s,b)||!a->p2p_seen||!b->p2p_seen)return;
+    if(!p2p_by_generation(s,a->generation,&i[0])||!p2p_by_generation(s,b->generation,&i[1])||
+       d->target!=i[1]||!p2p_pair_allowed(s->cfg->authz,i[0],i[1],s->cfg->config.allow_p2p,s->cfg->config.allow_edge_to_edge)||
+       !p2p_frame(&s->cfg->authz->bindings[i[0]],&s->cfg->authz->bindings[i[1]],frame,n))return;
+    for(size_t j=0;j<P2P_MAX_PAIRS;j++){
+        p2p_pair *q=&s->pairs[j];
+        if(q->id&&((q->gen[0]==a->generation&&q->gen[1]==b->generation)||
+           (q->gen[1]==a->generation&&q->gen[0]==b->generation)))return;
+        if(!q->id&&!p)p=q;
+    }
+    if(!p||s->p2p_next==UINT64_MAX)return;
+    if(RAND_bytes((unsigned char*)p->key,sizeof(p->key))!=1){OPENSSL_cleanse(p,sizeof(*p));return;}
+    p->id=++s->p2p_next;p->gen[0]=a->generation;p->gen[1]=b->generation;
+    p->endpoint[0]=a->p2p_endpoint;p->endpoint[1]=b->p2p_endpoint;
+    if(!p2p_live_pair(s,p,c,i)||!p2p_grant(s,p,c,i))OPENSSL_cleanse(p,sizeof(*p));
+}
+static void p2p_tick(server *s) {
+    uint64_t t=now_sec();
+    if(t==s->p2p_tick_at)return;
+    s->p2p_tick_at=t;
+    for(size_t j=0;j<P2P_MAX_PAIRS;j++){
+        p2p_pair *p=&s->pairs[j];client *c[2];size_t i[2];
+        if(!p->id)continue;
+        if(!p2p_live_pair(s,p,c,i)||(uint64_t)time(NULL)>=p->expires){OPENSSL_cleanse(p,sizeof(*p));continue;}
+        if(t>=p->renew)(void)p2p_grant(s,p,c,i);
+    }
+}
+static int route_valid(server *s,client *c,const central_tx_item *item) {
+    return !item->route.source_generation||(s->cfg->config.allow_edge_to_edge&&
+        central_sessions_target(&s->sessions,&item->route)==c->ssl);
 }
 static int receive(void *arg,const central_message *m) {
     context *x=arg;server *s=x->s;client *c=x->c;
@@ -67,26 +252,59 @@ static int receive(void *arg,const central_message *m) {
         if(c->udp&&m->type==CENTRAL_MSG_PING) {
             c->probe=1;
             n=central_wire_encode(CENTRAL_MSG_PONG,m->payload,m->length,buf,sizeof(buf));
-            if(!enqueue(c,buf,n,NULL))s->queue_drops++;
+            (void)enqueue(s,c,buf,n,NULL);
             return 1;
         }
         if(c->probe||m->type!=CENTRAL_MSG_REGISTER)return 0;
-        c->generation=central_sessions_admit(&s->sessions,policy(s,c),c->ssl,
-                       m->payload[0]?CENTRAL_IPV4:CENTRAL_ETHERNET);
-        if(!c->generation){s->auth_fail++;return 0;}
+        size_t index=central_tls_authenticated_peer(policy(s,c),c->ssl);
+        client *old=NULL;
+        uint64_t expected=0;
+        if(index<s->cfg->authz->edge_count) {
+            old=find_client(s,s->sessions.live[index].channel);
+            if(old) {
+                /* Keep healthy duplicates rejected, but do not wait the full
+                 * configured session lifetime for a vanished edge. */
+                if(now_sec()-old->last<30){s->duplicate_rejections++;
+                    if(now_sec()-s->last_auth_event>=10){event(s,"duplicate",old,"healthy_session");s->last_auth_event=now_sec();}
+                    return 0;}
+                expected=old->generation;
+            }
+        }
+        c->generation=central_sessions_admit_replacing(&s->sessions,policy(s,c),c->ssl,
+                       m->payload[0]?CENTRAL_IPV4:CENTRAL_ETHERNET,expected);
+        if(!c->generation){authentication_failure(s,c,"registration_denied");return 0;}
+        snprintf(c->edge_id,sizeof(c->edge_id),"%s",s->cfg->authz->edges[index].id);
+        snprintf(c->community,sizeof(c->community),"%s",s->cfg->authz->edges[index].community_name);
+        observation *o=observe(s,c->edge_id);
+        if(o){
+            if(o->ever){o->reconnects++;event(s,"reconnect",c,"authenticated_registration");
+                if(o->udp!=c->udp){s->transport_switches++;o->switches++;event(s,"switch",c,"transport_changed");}}
+            char address[INET_ADDRSTRLEN];(void)remote_endpoint(c,address);
+            o->local=!strncmp(address,"127.",4);o->ever=1;o->udp=c->udp;o->registrations++;
+        }else if(old&&old->udp!=c->udp)s->transport_switches++;
+        event(s,"registration",c,"authenticated");
+        if(old){s->replacements++;old->reason="stale_replaced";event(s,"replacement",c,"stale_session");old->dead=1;}
         c->kind=m->payload[0];
         n=central_sessions_assignment(&s->sessions,c->ssl,buf,sizeof(buf));
-        return enqueue(c,buf,n,NULL);
+        return enqueue(s,c,buf,n,NULL);
     }
     /* A lost UDP assignment can be requested again without creating a session. */
     if(c->udp&&m->type==CENTRAL_MSG_REGISTER&&m->payload[0]==c->kind) {
         n=central_sessions_assignment(&s->sessions,c->ssl,buf,sizeof(buf));
-        if(!enqueue(c,buf,n,NULL))s->queue_drops++;
+        (void)enqueue(s,c,buf,n,NULL);
         return 1;
     }
     if(m->type==CENTRAL_MSG_PING) {
         n=central_wire_encode(CENTRAL_MSG_PONG,m->payload,m->length,buf,sizeof(buf));
-        if(!enqueue(c,buf,n,NULL))s->queue_drops++;
+        (void)enqueue(s,c,buf,n,NULL);
+        if(!memcmp(m->payload,p2p_cap,8))p2p_hello(s,c);
+        return 1;
+    }
+    if(m->type==CENTRAL_MSG_P2P_STATUS&&c->p2p_capable) {
+        uint64_t id=p2p_get64(m->payload);
+        for(size_t j=0;j<P2P_MAX_PAIRS;j++)if(s->pairs[j].id==id)
+            for(unsigned k=0;k<2;k++)if(s->pairs[j].gen[k]==c->generation)
+                s->pairs[j].reported[k]=m->payload[8]==1?now_sec():0;
         return 1;
     }
     if(m->type==CENTRAL_MSG_DATA) {
@@ -96,8 +314,14 @@ static int receive(void *arg,const central_message *m) {
         s->rx++;s->rxbytes+=m->length;c->rx_packets++;c->rxbytes+=m->length;
         if(r==CENTRAL_FORWARD_IPV4||r==CENTRAL_PROXY_ARP) {
             client *target=find_client(s,central_sessions_target(&s->sessions,&f.route));
-            if(!target||!enqueue(target,f.wire,f.length,&f.route))s->queue_drops++;
-        }else {s->drops[r]++;c->violations++;}
+            (void)enqueue(s,target,f.wire,f.length,&f.route);
+            if(r==CENTRAL_FORWARD_IPV4)p2p_offer(s,c,target,&f.route.packet,m->payload,m->length);
+        }else {s->drops[r]++;c->violations++;
+            if(now_sec()-c->last_violation>=60){event(s,"violation",c,
+                r==CENTRAL_DROP_SOURCE_IP?"source_ip":r==CENTRAL_DROP_DESTINATION?"destination":
+                r==CENTRAL_DROP_POLICY?"policy":r==CENTRAL_DROP_SOURCE_MAC?"source_mac":"guard_rejection");
+                c->last_violation=now_sec();}
+        }
         return 1;
     }
     return 0;
@@ -106,9 +330,10 @@ static int reload(server *s) {
     size_t line,n,i;SSL *revoked[CENTRAL_MAX_EDGES];
     const char *reason;
     central_server_candidate *next=central_server_load(s->path,&line,&reason),*old=s->cfg;
-    if(!next){fprintf(stderr,"reload rejected: %s (line %zu)\n",reason,line);return 0;}
+    if(!next){event(s,"reload",NULL,"rejected");fprintf(stderr,"reload rejected: %s (line %zu)\n",reason,line);return 0;}
     if(strcmp(next->config.listen,old->config.listen)||next->config.port!=old->config.port||
-       next->config.allow_tcp!=old->config.allow_tcp||next->config.allow_udp!=old->config.allow_udp||
+       next->config.allow_p2p!=old->config.allow_p2p||next->config.p2p_port!=old->config.p2p_port||
+       next->config.history_days!=old->config.history_days||next->config.allow_tcp!=old->config.allow_tcp||next->config.allow_udp!=old->config.allow_udp||
        X509_cmp(next->identity.cert,old->identity.cert)) {
         fprintf(stderr,"reload rejected: listener/identity changes require restart\n");goto fail;
     }
@@ -118,22 +343,31 @@ static int reload(server *s) {
         client *c=&s->clients[i];size_t j;
         if(c->fd<0)continue;
         if(!c->generation) {close_client(s,c);continue;}
-        for(j=0;j<n;j++)if(c->ssl==revoked[j]){close_client(s,c);break;}
-        if(c->fd>=0&&c->route.source_generation&&
-           (!next->config.allow_edge_to_edge||!central_sessions_target(&s->sessions,&c->route)))
-            {
-            if(c->write_wait)close_client(s,c); /* Never resume a partial revoked TLS record. */
-            else {c->txlen=0;memset(&c->route,0,sizeof(c->route));s->queue_drops++;}
+        /* Reconnect upgraded sessions on any accepted config reload so queued
+         * grants cannot extend a revoked lease. Legacy sessions stay intact. */
+        if(c->p2p_capable){c->reason="p2p_policy_reload";close_client(s,c);continue;}
+        for(j=0;j<n;j++)if(c->ssl==revoked[j]){c->reason="configuration_revoked";close_client(s,c);break;}
+        if(c->fd>=0&&c->write_wait) {
+            central_tx_item *item=tx_front(&c->queue);
+            if(item&&item->route.source_generation&&(!next->config.allow_edge_to_edge||
+               central_sessions_target(&s->sessions,&item->route)!=c->ssl))
+                close_client(s,c); /* Never resume a partially revoked TLS record. */
         }
     }
-    s->cfg=next;central_server_candidate_free(old);return 1;
+    /* Keep observation identity independent of config index. */
+    s->cfg=next;central_server_candidate_free(old);
+    for(i=0;i<CENTRAL_MAX_EDGES;i++)if(s->obs[i].id[0]){
+        size_t j;for(j=0;j<next->authz->edge_count;j++)if(!strcmp(s->obs[i].id,next->authz->edges[j].id))break;
+        if(j==next->authz->edge_count)memset(&s->obs[i],0,sizeof(s->obs[i]));
+    }
+    event(s,"reload",NULL,"accepted");return 1;
 fail:
-    central_server_candidate_free(next);return 0;
+    central_server_candidate_free(next);event(s,"reload",NULL,"rejected");return 0;
 }
 static void service(server *s,client *c,short events) {
     int r;
     context x={s,c};
-    if(events&(POLLERR|POLLHUP|POLLNVAL)){c->dead=1;return;}
+    if(events&(POLLERR|POLLHUP|POLLNVAL)){c->reason="socket_closed_or_error";c->dead=1;return;}
     if(!c->ready) {
         if(c->udp) {
             if(DTLSv1_handle_timeout(c->ssl)<0){c->dead=1;return;}
@@ -141,23 +375,23 @@ static void service(server *s,client *c,short events) {
         if(!(events&c->hs_wait))return;
         ERR_clear_error();r=SSL_accept(c->ssl);
         if(r==1) {
-            if(central_tls_authenticated_peer(policy(s,c),c->ssl)==SIZE_MAX){s->auth_fail++;c->dead=1;return;}
+            if(central_tls_authenticated_peer(policy(s,c),c->ssl)==SIZE_MAX){authentication_failure(s,c,"peer_identity");c->dead=1;return;}
             c->ready=1;c->last=now_sec();c->read_wait=POLLIN;
-        }else if(!(c->hs_wait=want(c->ssl,r))){s->auth_fail++;c->dead=1;}
+        }else if(!(c->hs_wait=want(c->ssl,r))){authentication_failure(s,c,"tls_handshake");c->dead=1;}
         return;
     }
-    if(c->txlen&&c->read_wait!=POLLOUT&&(!c->write_wait||(events&c->write_wait))) {
-        if(c->route.source_generation&&(!s->cfg->config.allow_edge_to_edge||
-           central_sessions_target(&s->sessions,&c->route)!=c->ssl)){
-            if(c->write_wait)c->dead=1;
-            else {c->txlen=0;memset(&c->route,0,sizeof(c->route));s->queue_drops++;}
-            return;
+    if(tx_pending(&c->queue)&&c->read_wait!=POLLOUT&&(!c->write_wait||(events&c->write_wait))) {
+        central_tx_item *item=tx_front(&c->queue);
+        if(!route_valid(s,c,item)){
+            if(c->write_wait){c->dead=1;return;}
+            tx_pop(&c->queue);s->queue_drops++;s->stale_drops++;
+        }else{
+            ERR_clear_error();r=SSL_write(c->ssl,item->wire,(int)item->length);
+            if(r==(int)item->length) {
+                if(item->route.source_generation){s->tx++;s->txbytes+=item->length-CENTRAL_WIRE_HEADER;c->tx_packets++;c->txbytes+=item->length-CENTRAL_WIRE_HEADER;}
+                tx_pop(&c->queue);c->write_wait=0;
+            }else if(r>0||!(c->write_wait=want(c->ssl,r))){c->dead=1;return;}
         }
-        ERR_clear_error();r=SSL_write(c->ssl,c->tx,(int)c->txlen);
-        if(r==(int)c->txlen) {
-            if(c->route.source_generation){s->tx++;s->txbytes+=c->txlen-CENTRAL_WIRE_HEADER;c->tx_packets++;c->txbytes+=c->txlen-CENTRAL_WIRE_HEADER;}
-            c->txlen=0;c->write_wait=0;memset(&c->route,0,sizeof(c->route));
-        }else if(r>0||!(c->write_wait=want(c->ssl,r))){c->dead=1;return;}
     }
     if(c->write_wait)return;
     if((events&c->read_wait)||SSL_pending(c->ssl)) {
@@ -168,7 +402,7 @@ static void service(server *s,client *c,short events) {
                 central_message m;
                 if(!central_wire_datagram(c->rx,(size_t)r,&m)||!receive(&x,&m))c->dead=1;
             }else if(!central_wire_feed(&c->stream,c->rx,(size_t)r,receive,&x))c->dead=1;
-        }else if(!(c->read_wait=want(c->ssl,r)))c->dead=1;
+        }else if(!(c->read_wait=want(c->ssl,r))){c->reason=SSL_get_error(c->ssl,r)==SSL_ERROR_ZERO_RETURN?"peer_closed":"tls_read_error";c->dead=1;}
     }
 }
 static int listener(const central_server_config *cfg) {
@@ -253,7 +487,7 @@ static int management_listener(const char *path) {
     return fd;
 }
 static void management(server *s,int fd) {
-    char cmd[128],out[200000];size_t used=0,i,online=0,udp=0;
+    char cmd[512],out[200000];size_t used=0,i,online=0,udp=0;
     ssize_t n=recv(fd,cmd,sizeof(cmd)-1,MSG_TRUNC);
     if(n<=0||n>=(ssize_t)sizeof(cmd))return;
     cmd[n]=0;
@@ -263,22 +497,138 @@ static void management(server *s,int fd) {
         if(c){online++;if(c->udp)udp++;}
     }
 #define APP(...) do { int k=snprintf(out+used,sizeof(out)-used,__VA_ARGS__); \
-    if(k<0||(size_t)k>=sizeof(out)-used){goto send_output; } used+=(size_t)k; } while(0)
+    if(k<0||(size_t)k>=sizeof(out)-used){strcpy(out,"ERROR response too large\n");used=strlen(out);goto send_output;} used+=(size_t)k; } while(0)
     if(!strcmp(cmd,"status")) {
-        APP("running version=v3.0-central.1-dev uptime=%llu communities=%zu edges=%zu online=%zu tcp=%zu udp=%zu reload=%s\n",
+        APP("running version=v3.0-central.3-dev.1 uptime=%llu communities=%zu edges=%zu online=%zu tcp=%zu udp=%zu reload=%s\n",
             (unsigned long long)(now_sec()-s->start),s->cfg->authz->community_count,s->cfg->authz->edge_count,online,online-udp,udp,s->reload_ok?"ok":"failed");
+    }else if(!strcmp(cmd,"health")||!strcmp(cmd,"health-json")) {
+        size_t expected=0,planned=0,unexpected=0;time_t now=time(NULL);
+        for(i=0;i<s->cfg->authz->edge_count;i++) {
+            if(!s->cfg->authz->bindings[i].enabled)continue;
+            expected++;
+            if(!find_client(s,s->sessions.live[i].channel)){
+                if(planned_now(&s->cfg->authz->edges[i],now))planned++;else unexpected++;
+            }
+        }
+        const char *health=!expected?"UNKNOWN":unexpected==expected?"CRITICAL":
+            unexpected||!s->reload_ok||s->queue_drops||s->history_drops||(s->history_enabled&&s->history_fd<0)?"DEGRADED":"HEALTHY";
+        if(!strcmp(cmd,"health-json"))APP("{\"health\":\"%s\",\"online\":%zu,\"enabled\":%zu,\"planned_offline\":%zu,\"unexpected_offline\":%zu,\"queue_drops_since_start\":%llu,\"history_enqueue_failures\":%llu,\"reload_ok\":%s,\"rtt\":null,\"loss\":null}\n",
+            health,online,expected,planned,unexpected,(unsigned long long)s->queue_drops,
+            (unsigned long long)s->history_drops,s->reload_ok?"true":"false");
+        else APP("%s online=%zu enabled=%zu planned_offline=%zu unexpected_offline=%zu tcp=%zu udp=%zu queue_drops_since_start=%llu reload=%s history=%s history_enqueue_failures=%llu rtt=N/A loss=N/A\n",
+            health,online,expected,planned,unexpected,online-udp,udp,(unsigned long long)s->queue_drops,
+            s->reload_ok?"ok":"failed",s->history_fd>=0?"enabled":"unavailable",(unsigned long long)s->history_drops);
+    }else if(!strcmp(cmd,"list-wide")||!strcmp(cmd,"list-json")||!strcmp(cmd,"list-csv")||!strncmp(cmd,"show-wide ",10)) {
+        int json=!strcmp(cmd,"list-json"),csv=!strcmp(cmd,"list-csv"),single=!strncmp(cmd,"show-wide ",10);
+        int iw=7,cw=9,printed=0;
+        for(i=0;i<s->cfg->authz->edge_count;i++) {
+            central_edge_auth *e=&s->cfg->authz->edges[i];int a=(int)strlen(e->id),b=(int)strlen(e->community_name);
+            if(a>iw)iw=a;
+            if(b>cw)cw=b;
+        }
+        if(json)APP("[");
+        else if(csv)APP("edge,community,virtual_ip,remote_ip,remote_port,state,transport,connected_seconds,reconnects,transport_switches,last_disconnect_reason\n");
+        else APP("%-*s %-*s %-15s %-21s %-9s %-5s %12s %12s %12s %s\n",iw,"EDGE ID",cw,"COMMUNITY","VIRTUAL IP","ENDPOINT","STATE","PROTO","AGE(s)","RECONNECTS","SWITCHES","LAST REASON");
+        for(i=0;i<s->cfg->authz->edge_count;i++) {
+            central_edge_auth *e=&s->cfg->authz->edges[i];central_binding *b=&s->cfg->authz->bindings[i];
+            client *c=find_client(s,s->sessions.live[i].channel);observation *o=observe(s,e->id);
+            char ip[16],remote[INET_ADDRSTRLEN],ep[32];unsigned port=remote_endpoint(c,remote);
+            const char *state=!b->enabled?"disabled":c?"online":planned_now(e,time(NULL))?"planned":"offline",*proto=c?(c->udp?"udp":"tcp"):"-";
+            const char *reason=o&&o->last_reason?o->last_reason:"N/A";
+            unsigned long long age=(unsigned long long)(c?now_sec()-c->started:0),rec=(unsigned long long)(o?o->reconnects:0),sw=(unsigned long long)(o?o->switches:0);
+            if(single&&strcmp(cmd+10,e->id))continue;
+            snprintf(ip,sizeof(ip),"%u.%u.%u.%u",b->ip[0],b->ip[1],b->ip[2],b->ip[3]);
+            snprintf(ep,sizeof(ep),"%s:%u",remote,port);
+            if(json)APP("%s{\"edge\":\"%s\",\"community\":\"%s\",\"virtual_ip\":\"%s\",\"remote_ip\":\"%s\",\"remote_port\":%u,\"state\":\"%s\",\"transport\":\"%s\",\"connected_seconds\":%llu,\"reconnects_since_start\":%llu,\"transport_switches_since_start\":%llu,\"last_disconnect_reason\":\"%s\",\"rtt\":null,\"loss\":null}",
+                printed?",":"",e->id,e->community_name,ip,remote,port,state,proto,age,rec,sw,reason);
+            else if(csv)APP("%s,%s,%s,%s,%u,%s,%s,%llu,%llu,%llu,%s\n",e->id,e->community_name,ip,remote,port,state,proto,age,rec,sw,reason);
+            else APP("%-*s %-*s %-15s %-21s %-9s %-5s %12llu %12llu %12llu %s\n",iw,e->id,cw,e->community_name,ip,ep,state,proto,age,rec,sw,reason);
+            if(single) {
+                APP("session_rx_packets=%llu session_tx_packets=%llu session_rx_bytes=%llu session_tx_bytes=%llu session_violations=%llu control_queue=%u data_queue=%u rtt=N/A loss=N/A\n",
+                    (unsigned long long)(c?c->rx_packets:0),(unsigned long long)(c?c->tx_packets:0),
+                    (unsigned long long)(c?c->rxbytes:0),(unsigned long long)(c?c->txbytes:0),
+                    (unsigned long long)(c?c->violations:0),c?c->queue.cn:0,c?c->queue.dn:0);
+                for(size_t j=0;j<s->cfg->authz->routing.route_count;j++)if(s->cfg->authz->routing.routes[j].owner==i) {
+                    central_cidr *p=&s->cfg->authz->routing.routes[j].cidr;
+                    APP("allowed_subnet=%u.%u.%u.%u/%u state=%s\n",p->network[0],p->network[1],p->network[2],p->network[3],p->prefix,c?"ACTIVE":"INACTIVE");
+                }
+            }
+            printed++;
+        }
+        if(json)APP("]\n");
+        if(single&&!printed){strcpy(out,"ERROR unknown edge\n");used=strlen(out);}
+    }else if(!strcmp(cmd,"paths")||!strncmp(cmd,"paths ",6)) {
+        const char *community=cmd[5]?cmd+6:NULL;uint64_t t=now_sec();
+        APP("EDGE_A EDGE_B COMMUNITY PATH TRANSPORT LEASE_REMAINING(s)\n");
+        for(size_t j=0;j<P2P_MAX_PAIRS;j++){
+            p2p_pair *p=&s->pairs[j];client *c[2];size_t ix[2];
+            if(!p->id||!p2p_live_pair(s,p,c,ix))continue;
+            if(community&&strcmp(community,c[0]->community))continue;
+            int ready=p->reported[0]&&p->reported[1]&&t-p->reported[0]<=P2P_READY&&t-p->reported[1]<=P2P_READY;
+            uint64_t wall=(uint64_t)time(NULL);
+            APP("%s %s %s %s udp %llu\n",c[0]->edge_id,c[1]->edge_id,c[0]->community,
+                ready?"DIRECT_READY":"RELAY_FALLBACK",(unsigned long long)(p->expires>wall?p->expires-wall:0));
+        }
+    }else if(!strncmp(cmd,"routes",6)&&(cmd[6]==0||cmd[6]==' ')) {
+        const char *arg=cmd+6;char filter[64]="";int by=0,json=0,printed=0;
+        while(*arg==' ')arg++;
+        if(!strcmp(arg,"json"))json=1;
+        else if(sscanf(arg,"community %63s",filter)==1)by=1;
+        else if(sscanf(arg,"edge %63s",filter)==1)by=2;
+        else if(*arg){APP("ERROR invalid routes filter\n");goto send_output;}
+        if(json)APP("[");else APP("COMMUNITY PREFIX NEXT-HOP OWNER STATE\n");
+        for(i=0;i<s->cfg->authz->edge_count+s->cfg->authz->routing.route_count;i++) {
+            size_t owner=i;central_cidr r;
+            if(i<s->cfg->authz->edge_count){memcpy(r.network,s->cfg->authz->bindings[i].ip,4);r.prefix=32;}
+            else {central_route *p=&s->cfg->authz->routing.routes[i-s->cfg->authz->edge_count];owner=p->owner;r=p->cidr;}
+            central_binding *b=&s->cfg->authz->bindings[owner];central_edge_auth *e=&s->cfg->authz->edges[owner];
+            if((by==1&&strcmp(filter,e->community_name))||(by==2&&strcmp(filter,e->id)))continue;
+            char prefix[32],hop[16];snprintf(prefix,sizeof(prefix),"%u.%u.%u.%u/%u",r.network[0],r.network[1],r.network[2],r.network[3],r.prefix);
+            snprintf(hop,sizeof(hop),"%u.%u.%u.%u",b->ip[0],b->ip[1],b->ip[2],b->ip[3]);
+            const char *state=b->enabled&&find_client(s,s->sessions.live[owner].channel)?"ACTIVE":"INACTIVE";
+            if(json)APP("%s{\"community\":\"%s\",\"prefix\":\"%s\",\"next_hop\":\"%s\",\"owner\":\"%s\",\"state\":\"%s\"}",printed?",":"",e->community_name,prefix,hop,e->id,state);
+            else APP("%s %s %s %s %s\n",e->community_name,prefix,hop,e->id,state);
+            printed++;
+        }
+        if(json)APP("]\n");
+    }else if(!strncmp(cmd,"route-get ",10)) {
+        char community[64],address[16],extra[2];uint8_t ip[4];unsigned prefix;size_t owner,ci;
+        if(sscanf(cmd+10,"%63s %15s %1s",community,address,extra)!=2||inet_pton(AF_INET,address,ip)!=1){APP("ERROR usage: route-get COMMUNITY IPv4\n");goto send_output;}
+        for(ci=0;ci<s->cfg->authz->community_count;ci++)if(!strcmp(community,s->cfg->authz->communities[ci].name))break;
+        if(ci==s->cfg->authz->community_count){APP("ERROR unknown community\n");goto send_output;}
+        owner=central_route_lookup(s->cfg->authz->bindings,s->cfg->authz->edge_count,&s->cfg->authz->routing,(uint32_t)ci+1,ip,&prefix);
+        if(owner==SIZE_MAX){APP("ERROR no authorized route\n");goto send_output;}
+        central_binding *b=&s->cfg->authz->bindings[owner];client *c=find_client(s,s->sessions.live[owner].channel);
+        uint32_t net,mask=prefix?UINT32_MAX<<(32-prefix):0;memcpy(&net,ip,4);net=htonl(ntohl(net)&mask);
+        char network[16];(void)inet_ntop(AF_INET,&net,network,sizeof(network));
+        APP("community=%s prefix=%s/%u next_hop=%u.%u.%u.%u owner=%s state=%s transport=%s\n",community,network,prefix,b->ip[0],b->ip[1],b->ip[2],b->ip[3],
+            s->cfg->authz->edges[owner].id,b->enabled&&c?"ACTIVE":"INACTIVE",c?(c->udp?"udp":"tcp"):"-");
+    }else if(!strncmp(cmd,"acl",3)&&(cmd[3]==0||cmd[3]==' ')) {
+        const char *filter=cmd[3]?cmd+4:"";
+        APP("RULE COMMUNITY PRIORITY SRC DST SRC-EDGE DST-EDGE ACTION HITS\n");
+        for(i=0;i<s->cfg->authz->routing.policy_count;i++){
+            central_acl *p=&s->cfg->authz->routing.policies[i];
+            if(*filter&&strcmp(filter,p->community_name))continue;
+            APP("%s %s %u %u.%u.%u.%u/%u %u.%u.%u.%u/%u %s %s %s %llu\n",p->id,p->community_name,p->priority,
+              p->src.network[0],p->src.network[1],p->src.network[2],p->src.network[3],p->src.prefix,
+              p->dst.network[0],p->dst.network[1],p->dst.network[2],p->dst.network[3],p->dst.prefix,
+              *p->src_edge?p->src_edge:"*",*p->dst_edge?p->dst_edge:"*",p->allow?"allow":"deny",(unsigned long long)p->hits);
+        }
     }else if(!strcmp(cmd,"reload")) {
         s->reload_ok=reload(s);APP("%s\n",s->reload_ok?"OK":"ERROR invalid candidate");
     }else if(!strcmp(cmd,"statistics")) {
         APP("rx_packets=%llu tx_packets=%llu rx_bytes=%llu tx_bytes=%llu authentication_failures=%llu queue_drops=%llu\n",
             (unsigned long long)s->rx,(unsigned long long)s->tx,(unsigned long long)s->rxbytes,
             (unsigned long long)s->txbytes,(unsigned long long)s->auth_fail,(unsigned long long)s->queue_drops);
-        APP("invalid_sessions=%llu source_ip=%llu source_mac=%llu arp=%llu community=%llu destination=%llu policy=%llu malformed=%llu protocol=%llu replay=N/A transport_switches=0\n",
+        APP("invalid_sessions=%llu source_ip=%llu source_mac=%llu arp=%llu community=%llu destination=%llu policy=%llu malformed=%llu protocol=%llu replay=N/A transport_switches=%llu\n",
             (unsigned long long)s->drops[CENTRAL_DROP_SESSION],(unsigned long long)s->drops[CENTRAL_DROP_SOURCE_IP],
             (unsigned long long)s->drops[CENTRAL_DROP_SOURCE_MAC],(unsigned long long)s->drops[CENTRAL_DROP_ARP],
             (unsigned long long)s->drops[CENTRAL_DROP_COMMUNITY],(unsigned long long)s->drops[CENTRAL_DROP_DESTINATION],
             (unsigned long long)s->drops[CENTRAL_DROP_POLICY],(unsigned long long)s->drops[CENTRAL_DROP_STRUCTURE],
-            (unsigned long long)s->drops[CENTRAL_DROP_PROTOCOL]);
+            (unsigned long long)s->drops[CENTRAL_DROP_PROTOCOL],(unsigned long long)s->transport_switches);
+        APP("control_queue_drops=%llu data_queue_drops=%llu stale_queue_drops=%llu duplicate_rejections=%llu stale_replacements=%llu session_timeouts=%llu\n",
+            (unsigned long long)s->control_drops,(unsigned long long)s->data_drops,(unsigned long long)s->stale_drops,
+            (unsigned long long)s->duplicate_rejections,(unsigned long long)s->replacements,(unsigned long long)s->session_timeouts);
     }else if(!strcmp(cmd,"list")||!strncmp(cmd,"show ",5)||!strncmp(cmd,"disconnect ",11)) {
         int all=!strcmp(cmd,"list"),disc=!strncmp(cmd,"disconnect ",11),found=0;
         const char *id=all?cmd:cmd+(disc?11:5);
@@ -287,7 +637,7 @@ static void management(server *s,int fd) {
             client *c=find_client(s,s->sessions.live[i].channel);
             if(!all&&strcmp(id,e->id))continue;
             found=1;
-            if(disc){if(c)close_client(s,c);APP("OK\n");break;}
+            if(disc){if(c){c->reason="administrator";close_client(s,c);}APP("OK\n");break;}
             APP("%s %s %u.%u.%u.%u %02x:%02x:%02x:%02x:%02x:%02x %s %s\n",
                 e->id,e->community_name,b->ip[0],b->ip[1],b->ip[2],b->ip[3],
                 b->mac[0],b->mac[1],b->mac[2],b->mac[3],b->mac[4],b->mac[5],
@@ -298,10 +648,10 @@ static void management(server *s,int fd) {
                 if(!getpeername(c->fd,(struct sockaddr *)&address,&len)&&address.sin_family==AF_INET) {
                     (void)inet_ntop(AF_INET,&address.sin_addr,remote,sizeof(remote));port=ntohs(address.sin_port);
                 }
-                APP("remote=%s:%u connected_seconds=%llu last_activity_seconds=%llu rtt=N/A loss=N/A rx_packets=%llu tx_packets=%llu rx_bytes=%llu tx_bytes=%llu violations=%llu\n",
+                APP("remote=%s:%u connected_seconds=%llu last_activity_seconds=%llu rtt=N/A loss=N/A rx_packets=%llu tx_packets=%llu rx_bytes=%llu tx_bytes=%llu violations=%llu control_queue=%u data_queue=%u\n",
                      remote,port,(unsigned long long)(now_sec()-c->started),(unsigned long long)(now_sec()-c->last),
                      (unsigned long long)c->rx_packets,(unsigned long long)c->tx_packets,(unsigned long long)c->rxbytes,
-                     (unsigned long long)c->txbytes,(unsigned long long)c->violations);
+                     (unsigned long long)c->txbytes,(unsigned long long)c->violations,c->queue.cn,c->queue.dn);
             }
         }
         if(!found&&!all)APP("ERROR unknown edge\n");
@@ -312,55 +662,70 @@ send_output:
 #undef APP
 }
 int main(int argc,char **argv) {
-    const char *path=NULL,*sock=CENTRAL_SOCKET,*reason;
+    const char *path=NULL,*sock=CENTRAL_SOCKET,*reason,*history=NULL;
     int lfd=-1,ufd=-1,mfd=-1,ctl=-1,rc=1;size_t i,line;uint64_t ctl_start=0;
     server *s;
-    struct pollfd pf[MAX_CLIENTS+4];
+    struct pollfd pf[MAX_CLIENTS+5];
     size_t map[MAX_CLIENTS];
     if(argc==2&&!strcmp(argv[1],"--version")){version();return 0;}
     for(int j=1;j<argc;j++) {
         if(!strcmp(argv[j],"--config")&&j+1<argc)path=argv[++j];
         else if(!strcmp(argv[j],"--socket")&&j+1<argc)sock=argv[++j];
+        else if(!strcmp(argv[j],"--history-dir")&&j+1<argc)history=argv[++j];
         else {path=NULL;break;}
     }
     if(!path){fprintf(stderr,"usage: n2n-central-supernode --config FILE [--socket PATH]\n");return 1;}
     s=calloc(1,sizeof(*s));if(!s)return 1;
     for(i=0;i<MAX_CLIENTS;i++)s->clients[i].fd=-1;
-    s->path=path;s->start=now_sec();s->reload_ok=1;
+    s->p2p_fd=-1;s->path=path;s->start=now_sec();s->reload_ok=1;s->history_fd=-1;
     s->cfg=central_server_load(path,&line,&reason);
     if(!s->cfg){fprintf(stderr,"startup rejected: %s (line %zu)\n",reason,line);goto done;}
     if(!central_sessions_init(&s->sessions,s->cfg->authz))goto done;
+    signal(SIGPIPE,SIG_IGN);
+    if(!history&&!strcmp(sock,CENTRAL_SOCKET))history=CENTRAL_HISTORY;
+    s->history_enabled=history!=NULL;
+    if(history)s->history_fd=history_start(history,s->cfg->config.history_days,&s->history_child);
+    if(history&&s->history_fd<0)fprintf(stderr,"history unavailable; relay continues\n");
     if(s->cfg->config.allow_tcp){lfd=listener(&s->cfg->config);if(lfd<0){perror("TCP listener");goto done;}}
     if(s->cfg->config.allow_udp) {
         if(RAND_bytes(cookie_key,sizeof(cookie_key))!=1)goto done;
         cookie_policy(s->cfg);
         ufd=udp_socket(&s->cfg->config,NULL);if(ufd<0){perror("UDP listener");goto done;}
     }
+    if(s->cfg->config.allow_p2p){
+        s->p2p_fd=p2p_socket(s->cfg->config.listen,s->cfg->config.p2p_port);
+        if(s->p2p_fd<0){perror("P2P rendezvous unavailable; relay continues");}
+    }
     umask(077);mfd=management_listener(sock);if(mfd<0){fprintf(stderr,"management socket: private owned directory required; no existing socket\n");goto done;}
     signal(SIGPIPE,SIG_IGN);signal(SIGINT,sig);signal(SIGTERM,sig);signal(SIGHUP,sig);
     fprintf(stderr,"Central secure listeners ready\n");
     rc=0;
     while(!stopping) {
-        int timeout=250;size_t nfds=4;
+        int timeout=250;size_t nfds=5;
+        sample_history(s);
         if(reloading){reloading=0;s->reload_ok=reload(s);}
+        p2p_tick(s);
         pf[0]=(struct pollfd){lfd,POLLIN,0};pf[1]=(struct pollfd){mfd,ctl<0?POLLIN:0,0};
         pf[2]=(struct pollfd){ctl,POLLIN,0};pf[3]=(struct pollfd){ufd,POLLIN,0};
+        pf[4]=(struct pollfd){s->p2p_fd,POLLIN,0};
         for(i=0;i<MAX_CLIENTS;i++) {
             client *c=&s->clients[i];short e=0;
             if(c->fd>=0) {
                 if(!c->ready)e=(short)c->hs_wait;
                 else if(c->write_wait)e=(short)c->write_wait;
-                else {e=(short)c->read_wait;if(c->txlen)e|=POLLOUT;if(SSL_pending(c->ssl))timeout=0;}
+                else {e=(short)c->read_wait;if(tx_pending(&c->queue))e|=POLLOUT;if(SSL_pending(c->ssl))timeout=0;}
             }
-            if(c->fd>=0){map[nfds-4]=i;pf[nfds++]=(struct pollfd){c->fd,e,0};}
+            if(c->fd>=0){map[nfds-5]=i;pf[nfds++]=(struct pollfd){c->fd,e,0};}
         }
         if(poll(pf,(nfds_t)nfds,timeout)<0){if(errno==EINTR)continue;perror("runtime poll");rc=1;break;}
         /* Process existing clients before accepting or management mutation. */
-        for(i=4;i<nfds;i++) {
-            client *c=&s->clients[map[i-4]];uint64_t t=now_sec();
+        for(i=5;i<nfds;i++) {
+            client *c=&s->clients[map[i-5]];uint64_t t=now_sec();
             if(c->fd<0)continue;
-            if(c->dead||(!c->generation&&t-c->started>=(c->probe?75u:HANDSHAKE_TIMEOUT))||
-                (c->generation&&t-c->last>=s->cfg->config.session_timeout)) {close_client(s,c);continue;}
+            if(c->dead||(!c->generation&&t-c->started>=(c->probe?75u:HANDSHAKE_TIMEOUT))) {close_client(s,c);continue;}
+            if(c->generation&&t-c->last>=s->cfg->config.session_timeout) {
+                s->session_timeouts++;c->reason="session_timeout";close_client(s,c);continue;
+            }
             service(s,c,pf[i].revents);
             if(c->dead)close_client(s,c);
         }
@@ -377,13 +742,16 @@ int main(int argc,char **argv) {
         }
         if(pf[0].revents&POLLIN)accept_one(s,lfd);
         if(pf[3].revents&POLLIN)accept_udp(s,ufd);
+        if(pf[4].revents&POLLIN)p2p_rendezvous(s);
     }
 done:
     if(ctl>=0)close(ctl);
     if(mfd>=0){close(mfd);unlink(sock);}
     if(lfd>=0)close(lfd);
     if(ufd>=0)close(ufd);
+    if(s->p2p_fd>=0)close(s->p2p_fd);
     OPENSSL_cleanse(cookie_key,sizeof(cookie_key));
-    for(i=0;i<MAX_CLIENTS;i++)close_client(s,&s->clients[i]);
+    for(i=0;i<MAX_CLIENTS;i++){s->clients[i].reason="server_shutdown";close_client(s,&s->clients[i]);}
+    history_stop(s->history_fd,s->history_child);
     central_server_candidate_free(s->cfg);free(s);return rc;
 }

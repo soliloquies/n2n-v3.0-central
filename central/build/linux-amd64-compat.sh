@@ -42,7 +42,7 @@ for name in edge supernode ctl keygen; do
   if [[ "$name" == keygen ]]; then file=central_keygen; else file=linux_$name; fi
   gcc "${flags[@]}" "${metadata[@]}" "${common[@]}" "$src/central/src/$file.c" "${libs[@]}" -o "$out/bin/n2n-central-$name"
 done
-for test in guard authz wire config tls startup linux_live; do
+for test in guard authz wire config routes tls startup linux_live history p2p p2p_edge p2p_live; do
   gcc "${flags[@]}" "${common[@]}" "$src/central/tests/test_$test.c" "${libs[@]}" -o "$out/test-bin/test-$test"
 done
 # Check exact ELF ABI, no shared OpenSSL or nonstandard shared dependency.
@@ -66,7 +66,7 @@ for exe in "$out"/bin/n2n-central-* "$out"/test-bin/test-*; do
 done
 cp "$src/COPYING" "$out/bin/"
 cp "$work/openssl-$version/LICENSE.txt" "$out/bin/OPENSSL-LICENSE.txt"
-cp "$src/docs/linux-development-test.md" "$src/docs/linux-amd64-compat.md" "$src/docs/deploy-supernode.md" "$src/docs/deploy-edge.md" "$src/docs/customer-edge.md" "$out/bin/"
+cp "$src/docs/linux-development-test.md" "$src/docs/linux-amd64-compat.md" "$src/docs/deploy-supernode.md" "$src/docs/deploy-edge.md" "$src/docs/customer-edge.md" "$src/docs/stability-dev2.md" "$src/docs/central-dev2.2.md" "$src/docs/central-p2p.md" "$out/bin/"
 cp "$src"/central/systemd/*.service "$src"/central/config/*.example "$out/bin/"
 printf 'Git Commit: %s\nBuild Date: %s\nTarget: x86_64 glibc >=2.17\nOpenSSL: %s (static)\nOpenSSL source SHA256: %s\n' \
   "$GIT_SHA" "$date_utc" "$version" "$digest" > "$out/bin/BUILD-INFO.txt"

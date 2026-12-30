@@ -125,3 +125,7 @@ ping -c 3 10.10.11.12
 - 项目基于 [ntop/n2n](https://github.com/ntop/n2n) Fork，保留原项目版权与许可；原版资料仍可在 [doc/](doc/) 中查阅。Central 使用方式以本首页和 `docs/` 为准。
 
 (C) 2007–2021 ntop.org and contributors; Central modifications retain the repository's applicable license.
+
+## Optional direct UDP (experimental)
+
+See [v3.0-central.3-dev.1 P2P design and configuration](docs/central-p2p.md). Relay-only remains the default.

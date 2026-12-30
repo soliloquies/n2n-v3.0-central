@@ -1,4 +1,20 @@
+## v3.0-central.3-dev.1 (candidate, experimental)
+
+- Optional centrally authorized direct UDP for trusted fixed-IP TAP peers.
+- Default off, Community and both Edge opt-in; bidirectional CIDR ACL grant.
+- Authenticated rendezvous, short lease, directional AEAD, replay protection,
+  reciprocal probes, relay fallback, and `ctl paths` diagnostics.
+- Routed prefixes/ARP continue through Supernode, old peers remain relay-only.
+- CI package/ABI/native regression gates required before release.
+
 # Changelog
+
+## Central v3.0-central.2-dev.2 (development candidate)
+
+- Formatted CLI, socket endpoint, per-Edge reconnect and switch accounting, bounded asynchronous history, health/stability/events; planned downtime windows.
+- Explicit same-Community IPv4 subnet ownership, LPM forwarding, MAC/SRC/DST checks, route queries, stateless ordered ACL, atomic invalidation of queued generations.
+- Keep legacy wire/credentials and non-TTY raw output; no transport timer changes, no Linux route automation.
+- Candidate build only; manual release approval and all compatibility gates required.
 
 ## Central v3.0-central.1-dev.12 (2026-12-26)
 

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "central_sessions.h"
+#include "../src/linux_queue.h"
 #include <openssl/err.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -171,6 +172,18 @@ static void session_tests(const central_identity *server,const central_identity 
     CHECK(central_sessions_target(sessions,&arp_queued.route)==sb);
     CHECK(central_wire_datagram(arp_queued.wire,arp_queued.length,&message)&&message.length==42);
     CHECK(message.payload[21]==2&&!memcmp(message.payload+22,auth->bindings[0].mac,6));
+    /* Replacement must match the authenticated identity and exact old generation.
+     * Older deferred close cannot remove the newly admitted generation. */
+    CHECK(!central_sessions_admit_replacing(sessions,&sp,dup,CENTRAL_IPV4,gb));
+    CHECK(central_sessions_target(sessions,&arp_queued.route)==sb);
+    uint64_t old=ga;
+    ga=central_sessions_admit_replacing(sessions,&sp,dup,CENTRAL_IPV4,old);
+    CHECK(ga&&ga!=old&&!central_sessions_disconnect(sessions,old));
+    CHECK(!central_sessions_target(sessions,&arp_queued.route));
+    CHECK(central_sessions_dispatch(sessions,sa,1,packet,sizeof(packet),&d)==CENTRAL_DROP_SESSION);
+    SSL_free(sa);SSL_free(ca);sa=dup;ca=dupc;
+    session_pair(&sp,&ap,&dup,&dupc);
+    CHECK(central_sessions_forward(sessions,sb,1,arp,sizeof(arp),&arp_queued)==CENTRAL_PROXY_ARP);
     /* Revoking the queried peer invalidates proxy ARP even while requester stays online. */
     CHECK(central_sessions_disconnect(sessions,ga));
     CHECK(!central_sessions_target(sessions,&arp_queued.route));
@@ -200,7 +213,70 @@ static void session_tests(const central_identity *server,const central_identity 
     OPENSSL_cleanse(token_b,sizeof(token_b));
     puts("Authenticated session admission, guard and atomic reload checks: PASS");
 }
+static void routed_session_tests(const central_identity *server,const central_identity *a,
+          const central_identity *b,const char *grant_a) {
+    char grant_b[CENTRAL_KEY_MAX+1],token[CENTRAL_KEY_MAX+1],config[2*CENTRAL_KEY_MAX+1024];
+    const char *policy="[policy:deny-all]\ncommunity=t\nsrc=0.0.0.0/0\ndst=0.0.0.0/0\naction=deny\n";
+    central_tls_policy sp={0},ap={0},bp={0},np={0};central_authz *auth,*next;
+    central_sessions *sessions=calloc(1,sizeof(*sessions));
+    SSL *sa,*ca,*sb,*cb,*revoked[2];size_t count=0;
+    central_forward f;central_message m;central_dispatch old;
+    uint8_t packet[20]={0x45,0,0,20,0,0,0,0,64,17,0,0,192,168,20,7,10,0,0,3};
+    CHECK(sessions&&central_edge_tokens(b,server->cert,grant_b,sizeof(grant_b),token,sizeof(token)));
+    CHECK(snprintf(config,sizeof(config),"[community:t]\nsubnet=10.10.0.0/24\n[edge:a]\ncommunity=t\nip=10.10.0.2\nkey=%s\nenabled=true\nallowed-subnets=192.168.20.0/24\n[edge:b]\ncommunity=t\nip=10.10.0.3\nkey=%s\nenabled=true\nallowed-subnets=10.0.0.0/28\n",grant_a,grant_b)>0);
+    auth=central_authz_parse(config,strlen(config),NULL,NULL);CHECK(auth);
+    CHECK(central_tls_server(&sp,CENTRAL_TCP_TLS,server,auth)&&central_tls_client(&ap,CENTRAL_TCP_TLS,a,server->cert)&&central_tls_client(&bp,CENTRAL_TCP_TLS,b,server->cert));
+    CHECK(central_sessions_init(sessions,auth));
+    session_pair(&sp,&ap,&sa,&ca);session_pair(&sp,&bp,&sb,&cb);
+    CHECK(central_sessions_admit(sessions,&sp,sa,CENTRAL_IPV4)&&central_sessions_admit(sessions,&sp,sb,CENTRAL_ETHERNET));
+    CHECK(central_sessions_forward(sessions,sa,1,packet,sizeof(packet),&f)==CENTRAL_FORWARD_IPV4);
+    CHECK(central_sessions_target(sessions,&f.route)==sb&&central_wire_datagram(f.wire,f.length,&m)&&m.length==34);
+    CHECK(!memcmp(m.payload,auth->bindings[1].mac,6)&&!memcmp(m.payload+14,packet,20));
+    old=f.route;
+    CHECK(strlen(config)+strlen(policy)<sizeof(config));strcat(config,policy);
+    next=central_authz_parse(config,strlen(config),NULL,NULL);CHECK(next&&central_tls_server(&np,CENTRAL_TCP_TLS,server,next));
+    CHECK(!central_sessions_reload(sessions,next,&np,revoked,1,&count));
+    CHECK(central_sessions_target(sessions,&old)==sb);
+    CHECK(central_sessions_reload(sessions,next,&np,revoked,2,&count)&&count==2);
+    CHECK(!central_sessions_target(sessions,&old));
+    SSL_free(sa);SSL_free(ca);SSL_free(sb);SSL_free(cb);
+    session_pair(&np,&ap,&sa,&ca);session_pair(&np,&bp,&sb,&cb);
+    CHECK(central_sessions_admit(sessions,&np,sa,CENTRAL_IPV4)&&central_sessions_admit(sessions,&np,sb,CENTRAL_ETHERNET));
+    CHECK(central_sessions_forward(sessions,sa,1,packet,sizeof(packet),&f)==CENTRAL_DROP_POLICY);
+    CHECK(next->routing.policies[0].hits==1);
+    SSL_free(sa);SSL_free(ca);SSL_free(sb);SSL_free(cb);
+    central_tls_clear(&sp);central_tls_clear(&ap);central_tls_clear(&bp);central_tls_clear(&np);
+    central_authz_destroy(auth);central_authz_destroy(next);free(sessions);OPENSSL_cleanse(token,sizeof(token));
+    puts("Authenticated subnet dispatch and atomic ACL revocation: PASS");
+}
+static void test_queue(void) {
+    central_tx_queue q={0};
+    uint8_t data[CENTRAL_WIRE_MAX],ping[CENTRAL_WIRE_MAX],payload[20]={0};
+    size_t n=central_wire_encode(CENTRAL_MSG_DATA,payload,20,data,sizeof(data));
+    size_t p=central_wire_encode(CENTRAL_MSG_PING,payload,8,ping,sizeof(ping));
+    for(unsigned i=0;i<CENTRAL_DATA_SLOTS;i++)CHECK(tx_push(&q,data,n,NULL));
+    CHECK(!tx_push(&q,data,n,NULL));
+    central_tx_item *active=tx_front(&q);
+    CHECK(active->wire[4]==CENTRAL_MSG_DATA);
+    CHECK(tx_push(&q,ping,p,NULL));
+    CHECK(tx_front(&q)==active); /* WANT retry must not move buffer. */
+    tx_pop(&q);CHECK(tx_front(&q)->wire[4]==CENTRAL_MSG_PING);
+    tx_pop(&q);
+    while(tx_pending(&q)){CHECK(tx_front(&q)->wire[4]==CENTRAL_MSG_DATA);tx_pop(&q);}
+    for(unsigned i=0;i<CENTRAL_CONTROL_SLOTS;i++) {
+        ping[CENTRAL_WIRE_HEADER]=(uint8_t)i;
+        CHECK(tx_push(&q,ping,p,NULL));
+    }
+    CHECK(!tx_push(&q,ping,p,NULL));
+    CHECK(tx_push(&q,data,n,NULL));
+    for(unsigned i=0;i<CENTRAL_CONTROL_SLOTS;i++){
+        CHECK(tx_front(&q)->wire[CENTRAL_WIRE_HEADER]==i);tx_pop(&q);
+    }
+    CHECK(tx_front(&q)->wire[4]==CENTRAL_MSG_DATA);tx_pop(&q);
+    CHECK(!tx_pending(&q));
+}
 int main(void) {
+    test_queue();
     central_identity server={0},edge={0},other={0},fake={0},decoded={0},sd={0};
     char server_token[CENTRAL_KEY_MAX+1],grant[CENTRAL_KEY_MAX+1],token[CENTRAL_KEY_MAX+1];
     char config[CENTRAL_KEY_MAX+512];
@@ -236,6 +312,7 @@ int main(void) {
 #endif
     auth->bindings[0].enabled=1;
     session_tests(&server,&edge,&other,grant);
+    routed_session_tests(&server,&edge,&other,grant);
     auth->edges[0].enrollment_key[0]='x';
     CHECK(!central_tls_server(&rejected,CENTRAL_TCP_TLS,&server,auth));
     central_authz_destroy(auth);
