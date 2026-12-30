@@ -11,3 +11,5 @@ single-session=true
 session-timeout=120
 management-transport=local
 log-level=info
+# History recording is bounded and nonblocking for relay.
+history-days=30

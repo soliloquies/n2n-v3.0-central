@@ -86,7 +86,7 @@ static char *trim(char *s) {
 static const char *const server_fields[]={
     "listen","port","edge-config","server-key-file","allow-tcp","allow-udp",
     "allow-edge-to-edge","allow-ipv6","single-session","session-timeout",
-    "management-transport","log-level"
+    "management-transport","log-level","history-days"
 };
 static const char *const edge_fields[]={"server","key","transport","interface"};
 
@@ -110,6 +110,7 @@ static int server_field(central_server_config *s,size_t i,const char *v) {
         else if(!strcmp(v,"debug")) s->log_level=CENTRAL_LOG_DEBUG;
         else return 0;
         return 1;
+    case 12:return scalar(v,1,90,&s->history_days);
     default:return 0;
     }
 }
@@ -189,7 +190,7 @@ int central_server_config_parse(const char *data,size_t len,central_server_confi
     memcpy(s.edge_config,"/etc/n2n-central/edges.conf",sizeof("/etc/n2n-central/edges.conf"));
     memcpy(s.server_key_file,"/etc/n2n-central/server.key",sizeof("/etc/n2n-central/server.key"));
     s.port=57654;s.session_timeout=120;s.allow_tcp=1;s.allow_udp=1;s.allow_edge_to_edge=1;
-    s.log_level=CENTRAL_LOG_INFO;
+    s.log_level=CENTRAL_LOG_INFO;s.history_days=30;
     if(!parse(data,len,&s,NULL,line,reason)) return 0;
     *out=s;return 1;
 }

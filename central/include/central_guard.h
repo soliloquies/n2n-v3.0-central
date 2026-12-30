@@ -28,6 +28,29 @@ typedef enum {
     CENTRAL_PROXY_ARP
 } central_guard_result;
 
+#define CENTRAL_MAX_ROUTES 4096u
+#define CENTRAL_MAX_POLICIES 256u
+typedef struct { uint8_t network[4]; unsigned prefix; } central_cidr;
+typedef struct { central_cidr cidr; size_t owner; } central_route;
+typedef struct {
+    char id[64], community_name[64], src_edge[64], dst_edge[64];
+    central_cidr src, dst;
+    uint32_t community;
+    unsigned priority;
+    size_t source, destination; /* SIZE_MAX means any edge */
+    int allow;
+    uint64_t hits;
+} central_acl;
+typedef struct {
+    size_t route_count, policy_count;
+    central_route routes[CENTRAL_MAX_ROUTES];
+    central_acl policies[CENTRAL_MAX_POLICIES];
+} central_routing;
+int central_cidr_contains(const central_cidr *cidr,const uint8_t ip[4]);
+int central_cidr_overlap(const central_cidr *a,const central_cidr *b);
+/* Includes disabled/offline ownership: caller MUST check session state. */
+size_t central_route_lookup(const central_binding *table,size_t count,
+    const central_routing *routing,uint32_t community,const uint8_t ip[4],unsigned *prefix);
 typedef enum { CENTRAL_ETHERNET, CENTRAL_IPV4 } central_frame_kind;
 
 typedef struct {
@@ -37,6 +60,11 @@ typedef struct {
     size_t ip_length;
     uint8_t arp_reply[42];
 } central_guard_decision;
+
+central_guard_result central_guard_routed(const central_binding *table,size_t count,
+    size_t source,int allowed,central_frame_kind kind,const uint8_t *packet,size_t length,
+    central_routing *routing,central_guard_decision *out);
+
 
 /*
  * Call only after authenticated decryption and replay checks. The source index

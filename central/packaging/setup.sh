@@ -12,4 +12,7 @@ fi
 if [ ! -e /etc/n2n-central/edges ] && [ ! -L /etc/n2n-central/edges ]; then
     install -d -m 0700 -o root -g root /etc/n2n-central/edges
 fi
+if [ ! -e /var/lib/n2n-central ] && [ ! -L /var/lib/n2n-central ]; then
+    install -d -m 0700 -o n2n-central -g n2n-central /var/lib/n2n-central
+fi
 if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi

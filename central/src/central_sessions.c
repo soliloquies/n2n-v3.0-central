@@ -83,6 +83,10 @@ int central_sessions_reload(central_sessions *s,central_authz *candidate,
         s->snapshot->bindings[i].online=0;
     }
     for(i=0;i<candidate->edge_count;++i) candidate->bindings[i].online=next[i].channel!=NULL;
+    /* Counters survive reload for exactly unchanged policies. */
+    for(i=0;i<candidate->routing.policy_count;i++)for(j=0;j<s->snapshot->routing.policy_count;j++)
+        if(!memcmp(&candidate->routing.policies[i],&s->snapshot->routing.policies[j],offsetof(central_acl,hits)))
+            candidate->routing.policies[i].hits=s->snapshot->routing.policies[j].hits;
     memcpy(s->live,next,sizeof(s->live));free(next);
     s->snapshot=candidate;*revoked_count=n;
     return 1;
@@ -96,8 +100,8 @@ central_guard_result central_sessions_dispatch(central_sessions *s,SSL *source,
     if(!s||!s->snapshot||!source) return CENTRAL_DROP_SESSION;
     for(i=0;i<s->snapshot->edge_count;++i) if(s->live[i].channel==source) break;
     if(i==s->snapshot->edge_count) return CENTRAL_DROP_SESSION;
-    r=central_guard_packet(s->snapshot->bindings,s->snapshot->edge_count,i,allowed,
-        s->live[i].kind,data,length,&out->packet);
+    r=central_guard_routed(s->snapshot->bindings,s->snapshot->edge_count,i,allowed,
+        s->live[i].kind,data,length,&s->snapshot->routing,&out->packet);
     if(r==CENTRAL_FORWARD_IPV4||r==CENTRAL_PROXY_ARP) {
         size_t dest=r==CENTRAL_PROXY_ARP?out->packet.arp_peer:out->packet.target;
         if(dest>=s->snapshot->edge_count||!s->live[dest].channel) {

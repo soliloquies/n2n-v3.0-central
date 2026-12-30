@@ -1,5 +1,12 @@
 # Changelog
 
+## Central v3.0-central.2-dev.2 (development candidate)
+
+- Formatted CLI, socket endpoint, per-Edge reconnect and switch accounting, bounded asynchronous history, health/stability/events; planned downtime windows.
+- Explicit same-Community IPv4 subnet ownership, LPM forwarding, MAC/SRC/DST checks, route queries, stateless ordered ACL, atomic invalidation of queued generations.
+- Keep legacy wire/credentials and non-TTY raw output; no transport timer changes, no Linux route automation.
+- Candidate build only; manual release approval and all compatibility gates required.
+
 ## Central v3.0-central.1-dev.12 (2026-12-26)
 
 - Independent same-host Linux Edge processes with explicit or kernel-allocated TAP names; existing n2nc0 default retained.

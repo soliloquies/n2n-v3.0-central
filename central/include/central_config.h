@@ -12,7 +12,7 @@ typedef enum { CENTRAL_AUTO, CENTRAL_TCP, CENTRAL_UDP } central_transport_mode;
 typedef enum { CENTRAL_LOG_ERROR, CENTRAL_LOG_WARN, CENTRAL_LOG_INFO, CENTRAL_LOG_DEBUG } central_log_level;
 typedef struct {
     char listen[16];
-    unsigned port, session_timeout;
+    unsigned port, session_timeout, history_days;
     char edge_config[CENTRAL_PATH_MAX+1u], server_key_file[CENTRAL_PATH_MAX+1u];
     int allow_tcp, allow_udp, allow_edge_to_edge;
     central_log_level log_level;

@@ -1,5 +1,12 @@
 # Development status
 
+## v3.0-central.2-dev.2 — candidate (2026-12-30)
+
+- Staged CLI/observability, IPv4 subnet ownership and stateless SRC/DST ACL, planned downtime, bounded asynchronously persisted history; see [candidate guide](docs/central-dev2.2.md).
+- Fixed missing transport change accounting across ordinary close/re-register. No new heartbeat/transport parameters.
+- Strict local GCC tests and authenticated routing/ACL/history tests passed; full management sockets/TAP blocked locally. CI on isolated central-dev2.2 branch must validate packaging/ABI, native network, old Edge and VM gates. No production deployment or automatic release.
+- RTT/loss/P95 and physical site-to-site/ISP/long soak remain unverified or deferred; history reports UNKNOWN for insufficient data.
+
 ## v3.0-central.2-dev.1 stability candidate — 2026-12-28
 
 - Based on central `8bbb97d02420bcca717a5e2ad0042abe4b693f6a`, runtime `b6dc171f914c632ac3b0c2b70d9e6dc36f3c48c4` (dev.12).

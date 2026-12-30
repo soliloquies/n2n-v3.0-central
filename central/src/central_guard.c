@@ -52,6 +52,60 @@ static central_guard_result lookup(const central_binding *t, size_t n,
     return other_community ? CENTRAL_DROP_COMMUNITY : CENTRAL_DROP_DESTINATION;
 }
 
+int central_cidr_contains(const central_cidr *c,const uint8_t ip[4]) {
+    uint32_t mask;
+    if(!c||!ip||c->prefix>32)return 0;
+    mask=c->prefix?UINT32_MAX<<(32u-c->prefix):0;
+    return (be32(ip)&mask)==be32(c->network);
+}
+int central_cidr_overlap(const central_cidr *a,const central_cidr *b) {
+    return a->prefix<=b->prefix?central_cidr_contains(a,b->network):central_cidr_contains(b,a->network);
+}
+static int route_host(const central_cidr *c,const uint8_t ip[4]) {
+    return is_unicast_ip(ip)&&central_cidr_contains(c,ip)&&
+        (c->prefix>=31||central_valid_host(c->network,c->prefix,ip));
+}
+size_t central_route_lookup(const central_binding *t,size_t n,const central_routing *r,
+    uint32_t community,const uint8_t ip[4],unsigned *prefix) {
+    size_t i,best=SIZE_MAX;unsigned bits=0;
+    if(prefix)*prefix=0;
+    if(!is_unicast_ip(ip))return SIZE_MAX;
+    for(i=0;i<n;i++)if(t[i].community==community&&!memcmp(ip,t[i].ip,4)) {
+        if(prefix)*prefix=32;
+        return i;
+    }
+    if(r)for(i=0;i<r->route_count;i++) {
+        const central_route *p=&r->routes[i];
+        if(p->owner<n&&t[p->owner].community==community&&p->cidr.prefix>bits&&
+           central_cidr_contains(&p->cidr,ip)) {
+            best=p->owner;bits=p->cidr.prefix;
+        }
+    }
+    if(prefix)*prefix=bits;
+    /* Reject network/broadcast of the longest matched routed prefix. */
+    if(best!=SIZE_MAX&&r)for(i=0;i<r->route_count;i++) {
+        const central_route *p=&r->routes[i];
+        if(p->owner==best&&p->cidr.prefix==bits&&central_cidr_contains(&p->cidr,ip))
+            return route_host(&p->cidr,ip)?best:SIZE_MAX;
+    }
+    return best;
+}
+static int acl_allowed(central_routing *r,uint32_t community,size_t src,size_t dst,
+                       const uint8_t sip[4],const uint8_t dip[4]) {
+    size_t i;central_acl *best=NULL;int configured=0;
+    if(!r)return 1;
+    for(i=0;i<r->policy_count;i++) {
+        central_acl *p=&r->policies[i];
+        if(p->community!=community)continue;
+        configured=1;
+        if((p->source!=SIZE_MAX&&p->source!=src)||(p->destination!=SIZE_MAX&&p->destination!=dst)||
+           !central_cidr_contains(&p->src,sip)||!central_cidr_contains(&p->dst,dip))continue;
+        if(!best||p->priority<best->priority)best=p;
+    }
+    if(best){if(best->hits<UINT64_MAX)best->hits++;return best->allow;}
+    return !configured; /* deliberately fail closed when a community has ACLs */
+}
+
 static int valid_length(const uint8_t *p, size_t len, size_t used,
                         int ethernet) {
     size_t i;
@@ -62,10 +116,10 @@ static int valid_length(const uint8_t *p, size_t len, size_t used,
     return 1;
 }
 
-central_guard_result central_guard_packet(const central_binding *table,
+central_guard_result central_guard_routed(const central_binding *table,
     size_t count, size_t source, int allow_edge_to_edge,
     central_frame_kind kind, const uint8_t *packet, size_t length,
-    central_guard_decision *out) {
+    central_routing *routing,central_guard_decision *out) {
     const central_binding *s, *d;
     const uint8_t *ip;
     size_t off = 0, total, target;
@@ -92,7 +146,7 @@ central_guard_result central_guard_packet(const central_binding *table,
                 be16(packet + 14) != 1 || be16(packet + 16) != 0x0800 ||
                 packet[18] != 6 || packet[19] != 4 || be16(packet + 20) != 1 ||
                 memcmp(packet + 22, s->mac, 6) ||
-                memcmp(packet + 28, s->ip, 4))
+                (memcmp(packet + 28, s->ip, 4)&&central_route_lookup(table,count,routing,s->community,packet+28,NULL)!=source))
                 return CENTRAL_DROP_ARP;
             r = lookup(table, count, source, packet + 38, &target);
             if (r != CENTRAL_FORWARD_IPV4) return r;
@@ -110,7 +164,7 @@ central_guard_result central_guard_packet(const central_binding *table,
             memcpy(out->arp_reply + 22, d->mac, 6);
             memcpy(out->arp_reply + 28, d->ip, 4);
             memcpy(out->arp_reply + 32, s->mac, 6);
-            memcpy(out->arp_reply + 38, s->ip, 4);
+            memcpy(out->arp_reply + 38, packet+28, 4); /* validated source ownership */
             out->target = source;
             out->arp_peer = target;
             return CENTRAL_PROXY_ARP;
@@ -128,13 +182,25 @@ central_guard_result central_guard_packet(const central_binding *table,
     if (total < 20u || total > length - off ||
         !valid_length(packet, length, off + total, off != 0) ||
         ip[8] == 0 || (ip[6] & 0x80u)) return CENTRAL_DROP_STRUCTURE;
-    if (memcmp(ip + 12, s->ip, 4)) return CENTRAL_DROP_SOURCE_IP;
-    r = lookup(table, count, source, ip + 16, &target);
-    if (r != CENTRAL_FORWARD_IPV4) return r;
+    if (memcmp(ip + 12, s->ip, 4) &&
+        central_route_lookup(table,count,routing,s->community,ip+12,NULL)!=source)
+        return CENTRAL_DROP_SOURCE_IP;
+    target=central_route_lookup(table,count,routing,s->community,ip+16,NULL);
+    if(target==SIZE_MAX) {
+        r=lookup(table,count,source,ip+16,&target);
+        if(r!=CENTRAL_FORWARD_IPV4)return r;
+    }
+    if(target==source||!table[target].enabled||!table[target].online)return CENTRAL_DROP_DESTINATION;
     if (off && memcmp(packet, table[target].mac, 6))
         return CENTRAL_DROP_DESTINATION;
+    if(!acl_allowed(routing,s->community,source,target,ip+12,ip+16))return CENTRAL_DROP_POLICY;
     out->target = target;
     out->ip_offset = off;
     out->ip_length = total;
     return CENTRAL_FORWARD_IPV4;
+}
+
+central_guard_result central_guard_packet(const central_binding *table,size_t count,size_t source,
+    int allowed,central_frame_kind kind,const uint8_t *packet,size_t length,central_guard_decision *out) {
+    return central_guard_routed(table,count,source,allowed,kind,packet,length,NULL,out);
 }
