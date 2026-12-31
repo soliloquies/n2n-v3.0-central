@@ -121,7 +121,7 @@
 
 目标候选版本：`v3.0-central.4-dev.3`。
 
-沿用 Soliloquies Slate UI v1.1.0 视觉规范（仅设计方向）。核心 C Supernode / Edge 保持独立；扩展本地管理 Socket/API，独立可选轻量管理服务（Go 为候选，最终技术选型待确认）。优先本地持久化，不强制外部数据库、Redis 或大型框架。管理层停止、升级或数据库不可用不得影响数据转发。
+沿用 Soliloquies Slate UI v1.1.0 视觉规范。**已由维护者确认 UI 设计基线 v1.0：** [交互式 HTML 原型](docs/webui/n2n-central-WebUI-Design-v1.0.html)。单文件离线预览，含 Overview、Edge nodes、P2P paths、Routes、ACL、Health、Deployment、Upgrades、Events/Audit 与 Settings；使用模拟数据、无真实后端连接或实际管理操作。该原型仅冻结 UI 方向与交互基线，不提前授权 Stage 5 开发、部署或发布；进入开发阶段仍须进行浏览器视觉/响应式验收、真实 API 与安全权限联调。核心 C Supernode / Edge 保持独立；扩展本地管理 Socket/API，独立可选轻量管理服务（Go 为候选，最终技术选型待确认）。优先本地持久化，不强制外部数据库、Redis 或大型框架。管理层停止、升级或数据库不可用不得影响数据转发。
 
 ### 页面与操作
 
