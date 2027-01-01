@@ -163,3 +163,47 @@ Select multiple upgrade hosts in execution order; the entire host shares
 one package. Existing local approvals for both signed target and rollback
 packages are unchanged. Network event exports can contain sensitive node IDs;
 store privately.
+
+## Dashboard dev.4-p2 frontend checkpoint (2027-01-01)
+
+The p2 dashboard supersedes the local p1 hotfix. Its KPI layout, observed
+Supernode RX/TX rates (byte-counter deltas, browser samples only; unavailable
+or discontinuous samples are excluded), community overview, registered-peer
+topology, counter drawers and structured registration/candidate tables
+use the existing dev.4 APIs. Direct-ready is not proof of data transfer.
+There is no server-side bandwidth history or new active probing interface.
+
+Navigation uses the URL hash and session-scoped page/filter/search/scroll
+state; appearance and refresh interval use local preferences. Manual and
+optional 15/30/60-second refresh preserve the page; automatic refresh pauses
+while a dialog or input is focused. Secrets and unsaved forms are not
+persisted. The p2 initialization fix avoids shadowing native window.history;
+it also separates session authentication failures from frontend initialization
+failures and permits a session retry.
+
+To rebuild the standalone **frontend-only** upgrade from this source
+(root is the repository checkout; no core or Python files are changed):
+
+```sh
+work=$(mktemp -d /tmp/n2n-web-dist.XXXXXX)
+mkdir "$work/management"
+cp central/management/dashboard.html central/management/install-upgrade.sh "$work/management/"
+cp central/management/README.md "$work/management/"
+(cd "$work/management" && sha256sum dashboard.html install-upgrade.sh README.md > SHA256SUMS)
+tar -czf /tmp/n2n-central-management-3.0.3-dev.4-p2.tar.gz -C "$work" management
+rm -rf "$work"
+```
+
+Transfer to /tmp on the existing standard dev.4 Supernode host and extract
+into a fresh temporary directory. As root run
+`bash /path/to/management/install-upgrade.sh`. It verifies the manifest,
+backs up the dashboard, replaces it atomically and restarts only the
+already-active n2n-central-web service; startup failure triggers rollback.
+Existing credentials, unit, binding, configuration and VPN services are
+untouched. The full core packaging pipeline remains unchanged.
+
+Local evidence: nine Python management tests passed, JS syntax and all
+13 fixture pages checked in a simulated DOM with browser-like global naming,
+including the p1 regression. The Playwright regression suite additionally
+asserts native History API, hash navigation, reload and filter persistence,
+and browser back. Actual browser CI and production soak are separate gates.

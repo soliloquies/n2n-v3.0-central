@@ -12,22 +12,37 @@ const data={session:{role:"admin",write_enabled:true,config_enabled:true,enrollm
  const errors=[];page.on("pageerror",e=>errors.push(String(e)));
  await page.route("http://central.test/**",async route=>{const u=new URL(route.request().url());if(u.pathname==="/")return route.fulfill({contentType:"text/html",body:html});const key=u.pathname.slice(5);if(key==="operation")return route.fulfill({json:{result:"validated; no changes applied"}});if(!(key in data))return route.fulfill({status:404,json:{error:"not found"}});return route.fulfill({json:data[key]})});
  await page.goto("http://central.test/");await page.waitForFunction(()=>document.querySelector("#connection").textContent==="Connected");
+ assert.equal(await page.evaluate(()=>typeof window.history.replaceState),"function");
+ assert.equal(await page.evaluate(()=>location.hash),"#overview");
  for(const key of ["overview","nodes","communities","paths","candidates","routes","acl","health","statistics","deployment","upgrades","audit","settings"]){
   await page.locator('nav button[data-key="'+key+'"]').click();
   await page.waitForFunction(()=>document.querySelector("#state").textContent.startsWith("Updated"));
   assert.equal(await page.locator("#content .notice.error").count(),0,key);
+  assert.equal(await page.evaluate(()=>location.hash),"#"+key,key);
   assert.ok(await page.locator("#content .panel, #content .metric").count(),key);
  }
  await page.locator("#lang").selectOption("zh-CN");await page.waitForFunction(()=>document.querySelector("#title").textContent==="设置");
  await page.locator("#theme").selectOption("dark");assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
- await page.reload();await page.waitForFunction(()=>document.querySelector("#title").textContent==="总览");
+ await page.reload();await page.waitForFunction(()=>document.querySelector("#title").textContent==="设置");
  assert.equal(await page.locator("html").getAttribute("lang"),"zh-CN");
  assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
  await page.locator('nav button[data-key="nodes"]').click();await page.getByRole("button",{name:"新增节点"}).waitFor();
+ await page.locator('input[type="search"]').fill("ci-one");
+ await page.locator("#refresh").click();await page.waitForFunction(()=>document.querySelector("#state").textContent.startsWith("更新于"));
+ assert.equal(await page.locator('input[type="search"]').inputValue(),"ci-one");
+ await page.reload();await page.getByRole("button",{name:"新增节点"}).waitFor();
+ assert.equal(await page.locator('input[type="search"]').inputValue(),"ci-one");
+ assert.equal(await page.evaluate(()=>location.hash),"#nodes");
+ await page.locator('nav button[data-key="paths"]').click();
+ await page.waitForFunction(()=>document.querySelector("#state").textContent.startsWith("更新于"));
+ assert.equal(await page.evaluate(()=>location.hash),"#paths");
+ await page.goBack();await page.getByRole("button",{name:"新增节点"}).waitFor();
+ assert.equal(await page.locator('input[type="search"]').inputValue(),"ci-one");
  await page.getByRole("button",{name:"新增节点"}).click();await page.locator("dialog[open]").waitFor();await page.locator("#closeDialog").click();
  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
  assert.deepEqual(errors,[]);
  if(process.env.DASHBOARD_SCREENSHOT)await page.screenshot({path:process.env.DASHBOARD_SCREENSHOT,fullPage:true});
- console.log("Dashboard: all 13 live-data pages (fixture API), bilingual, persistent dark theme, modal and mobile overflow PASS");
+ console.log("Dashboard: all 13 live-data pages (fixture API), bilingual, persistent page/hash, search, browser back, dark theme, modal and mobile overflow PASS");
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exit(1)});
+
