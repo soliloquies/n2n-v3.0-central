@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "central_tls.h"
+#include "central_version.h"
 #include "central_config.h"
 #include <stdio.h>
 #include <string.h>
@@ -79,7 +80,7 @@ done:
 
 int main(int argc,char **argv) {
     if(argc==2&&!strcmp(argv[1],"--version")) {
-        puts("Project: n2n-v3.0-central\nVersion: v3.0-central.3-dev.3\n"
+        puts("Project: n2n-v3.0-central\nVersion: " CENTRAL_VERSION "\n"
              "Architecture: " CENTRAL_OS "-" CENTRAL_CPU "\n"
              "Git Commit: " CENTRAL_GIT_COMMIT "\nBuild Date: " CENTRAL_BUILD_DATE);
         return 0;
@@ -116,3 +117,4 @@ int main(int argc,char **argv) {
     }
 #endif
 }
+

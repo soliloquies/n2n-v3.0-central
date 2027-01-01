@@ -63,6 +63,14 @@ class Management(unittest.TestCase):
     def body(self,action="apply"):
         return {"action":action,"confirm":True,"kind":"edge","id":"one","verb":"update",
                 "fields":{"health-optional":True},"revision":digest(CONFIG)}
+    def test_history_commands(self):
+        output=mock.Mock(stdout=b"UNIX_TIME EVENT EDGE COMMUNITY PROTO GENERATION PLANNED REASON\n123 connect one test udp 1 0 registration\n")
+        with mock.patch("control.subprocess.run",return_value=output) as call:
+            self.assertEqual(self.c.read("events")[0]["edge"],"one")
+            self.assertEqual(call.call_args[0][0][1:],["events","--period","24h","--last","200"])
+        output.stdout=b'[{"edge":"one","coverage_percent":25}]'
+        with mock.patch("control.subprocess.run",return_value=output):
+            self.assertEqual(self.c.read("stability")[0]["coverage_percent"],25)
     def test_transaction(self):
         self.assertIn("validated",self.c.mutate(self.body("preview"))["result"])
         self.assertEqual(self.edges.read_bytes(),CONFIG)
@@ -104,8 +112,13 @@ class Management(unittest.TestCase):
         agents.chmod(0o600)
         q=UpgradeQueue(self.c,agents)
         self.assertNotIn("a"*40,json.dumps(q.inventory()))
-        a=q.schedule({"host":"host-a","version":"v3.0-central.3-dev.3","confirm":True})
-        b=q.schedule({"host":"host-b","version":"v3.0-central.3-dev.3","confirm":True})
+        with self.assertRaises(Rejected):
+            q.schedule_batch({"hosts":["host-a","missing"],"version":"v3.0-central.3-dev.4","confirm":True})
+        self.assertEqual(q.records(),[])
+        a,b=q.schedule_batch({"hosts":["host-a","host-b"],"version":"v3.0-central.3-dev.4","confirm":True})
+        self.assertIsNone(q.claim("host-b"))
+        with self.assertRaises(Rejected):
+            q.schedule_batch({"hosts":["host-a","host-b"],"version":"v3.0-central.3-dev.4","confirm":True})
         self.assertEqual(q.claim("host-a")["id"],a["id"])
         self.assertIsNone(q.claim("host-b"))
         with self.assertRaises(Rejected):
@@ -170,3 +183,4 @@ class Management(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

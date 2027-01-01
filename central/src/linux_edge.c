@@ -391,7 +391,7 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered,edge_state *pe
 #else
             const uint8_t platform=0;
 #endif
-            const uint8_t ver[8]={'N','2','V',3,0,3,3,platform};
+            const uint8_t ver[8]={'N','2','V',CENTRAL_VERSION_MAJOR,CENTRAL_VERSION_MINOR,CENTRAL_VERSION_SERIES,CENTRAL_VERSION_DEV,platform};
             last_version=t;txlen=central_wire_encode(CENTRAL_MSG_PING,ver,8,tx,sizeof(tx));
             if(tx_push(&queue,tx,txlen,NULL))p[0].events|=POLLOUT;
         }
@@ -469,3 +469,4 @@ int main(int argc,char **argv) {
     if(persistent.tap>=0)close(persistent.tap);
     central_edge_candidate_free(cfg);return exit_code;
 }
+

@@ -1,7 +1,7 @@
 name: Central Linux AMD64 delivery
 on:
   push:
-    branches: [central-p2p-dev3.1]
+    branches: [central-stage1-5-dev]
     paths-ignore: ['DEVELOPMENT_STATUS.md', 'CHANGELOG.md']
   pull_request:
     branches: [main]
@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
 env:
-  CENTRAL_DEV_NUMBER: "1"
+  CENTRAL_DEV_NUMBER: "4"
 permissions:
   contents: read
 concurrency:
@@ -195,11 +195,41 @@ jobs:
           ./autogen.sh
           ./configure
           make test
+  management:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-candidate-unverified
+          path: delivery-packages
+      - name: Python transaction, HTTP permission and signed artifact tests
+        run: |
+          python3 central/tests/test_management.py
+          python3 central/tests/test_upgrade_verifier.py
+          (cd delivery-packages && sha256sum -c SHA256SUMS)
+          mkdir web-bundle
+          tar -xzf delivery-packages/n2n-central-management-*.tar.gz -C web-bundle
+          (cd web-bundle/management && sha256sum -c SHA256SUMS)
+          for file in central/management/*.py central/management/dashboard.html; do
+            cmp "$file" "web-bundle/management/${file##*/}"
+          done
+          python3 -m compileall -q web-bundle/management
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Browser smoke (live API fixtures) and responsive UI
+        run: |
+          npm install --no-save --ignore-scripts playwright@1.51.1
+          npx playwright install --with-deps chromium
+          node central/tests/test_dashboard.cjs
   publish:
-    needs: [build, userland, centos7-vm, native, sanitizers, upstream-smoke]
+    needs: [build, userland, centos7-vm, native, sanitizers, upstream-smoke, management]
     # One-shot, user-authorized promotion of this candidate only. A new main
     # head or a different candidate commit ancestry stops publication.
-    if: github.repository == 'soliloquies/n2n-v3.0-central' && github.ref == 'refs/heads/central-p2p-dev3.1' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
+    if: github.repository == 'soliloquies/n2n-v3.0-central' && github.ref == 'refs/heads/central-stage1-5-dev' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -212,22 +242,22 @@ jobs:
         run: |
           set -euo pipefail
           (cd delivery-packages && sha256sum -c SHA256SUMS)
-          base=049b7235e9636dc03db1565c3ddd2bd7f231db00
-          baseline=16cc570e125ab50ee76a147918e8cd02dbed4c74
-          tag=v3.0-central.3-dev.1
+          base=d35241afcdcce804a3f4c861dc06f867b9080ea6
+          tag=v3.0-central.3-dev.$CENTRAL_DEV_NUMBER
           repo="repos/$GITHUB_REPOSITORY"
-          test "$(gh api "$repo/git/ref/heads/central-p2p-dev3.1" --jq .object.sha)" = "$GITHUB_SHA"
-          test "$(gh api "$repo/git/commits/$GITHUB_SHA" --jq '.parents[0].sha')" = "$base"
-          test "$(gh api "$repo/git/commits/$GITHUB_SHA" --jq '.parents[1].sha')" = "$baseline"
+          test "$(gh api "$repo/git/ref/heads/central-stage1-5-dev" --jq .object.sha)" = "$GITHUB_SHA"
           main="$(gh api "$repo/git/ref/heads/main" --jq .object.sha)"
           test "$main" = "$base" || test "$main" = "$GITHUB_SHA"
+          test "$(gh api "$repo/compare/$base...$GITHUB_SHA" --jq .status)" = ahead
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; refusing to replace."; exit 1
           fi
+          test -f delivery-packages/n2n-central-management-3.0.3-dev.$CENTRAL_DEV_NUMBER.tar.gz
           if [ "$main" = "$base" ]; then
             gh api --method PATCH "$repo/git/refs/heads/main" -f sha="$GITHUB_SHA" -F force=false
           fi
           test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          gh release create "$tag" delivery-packages/*.rpm delivery-packages/*.deb delivery-packages/*.tar.gz delivery-packages/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$tag (Linux AMD64 experimental P2P)" --notes "Experimental optional direct UDP, default relay-only, central Community/Edge/ACL authorization, short leases, authenticated rendezvous, peer data encryption and replay checks, relay fallback. Existing routes and ARP remain relay. All automated build, package, compatibility and P2P gates passed. Physical NAT/ISP and long-term soak pending. Direct data does not pass central inspection; revocation is lease-bounded. See docs/central-p2p.md. Commit: $GITHUB_SHA. CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh release create "$tag" delivery-packages/*.rpm delivery-packages/*.deb delivery-packages/*.tar.gz delivery-packages/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "$tag (Stage 1–5 development)" --notes "Tested Linux AMD64 core packages and optional Web management bundle, with bilingual Slate appearance, history and deployment pages, ordered host upgrade queue. The management files are bundled in DEB/RPM/TAR but services remain opt-in. Development prerelease; multi-WAN, real signed remote upgrade/rollback and prolonged network soak still require field acceptance. Commit: $GITHUB_SHA. CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
         env:
           GH_TOKEN: ${{ github.token }}
+

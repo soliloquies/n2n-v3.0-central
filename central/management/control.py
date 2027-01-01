@@ -27,7 +27,7 @@ BOOL = {"allow-p2p", "enabled", "health-optional"}
 READ = {"status": "status", "health": "health-json", "nodes": "list-json",
         "paths": "paths-json", "candidates": "p2p-candidates", "routes": "routes json",
         "acl": "acl", "statistics": "statistics", "revision": "config-revision",
-        "reload-preview": "reload-diff", "communities": "communities-json"}
+        "reload-preview": "reload-diff", "communities": "communities-json", "p2p": "p2p-wide"}
 JSON_KEYS = {"health", "nodes", "routes", "paths", "communities"}
 
 class Rejected(ValueError):
@@ -263,6 +263,22 @@ class Controller:
             if not self.audit_path or not self.audit_path.exists():
                 return []
             return [json.loads(x) for x in private_read(self.audit_path, 4 * 1024 * 1024).splitlines()[-200:]]
+        if key in ("events", "stability"):
+            # Fixed local read-only commands; no shell, arbitrary flags or file paths.
+            args = ["events", "--period", "24h", "--last", "200"] if key == "events" else ["stability", "--period", "24h", "--json"]
+            result = subprocess.run([str(self.binary_dir / "n2n-central-ctl")] + args,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5, check=True)
+            text = result.stdout.decode("utf-8")
+            if len(text) > MAX_RESPONSE:
+                raise Rejected("history output too large")
+            if key == "stability":
+                return json.loads(text)
+            rows = []
+            for line in text.splitlines()[1:]:
+                fields = line.split()
+                if len(fields) == 8 and fields[0].isdigit():
+                    rows.append(dict(zip(("time", "event", "edge", "community", "transport", "generation", "planned", "reason"), fields)))
+            return rows
         result = self.call(READ[key])
         return json.loads(result) if key in JSON_KEYS else result
 
@@ -418,3 +434,4 @@ class Controller:
             finally:
                 if temp.exists():
                     temp.unlink()
+

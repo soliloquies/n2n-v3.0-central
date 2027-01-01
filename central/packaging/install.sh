@@ -40,7 +40,13 @@ case "${1:-}" in
     for file in *.example *.md COPYING OPENSSL-LICENSE.txt BUILD-INFO.txt; do
         install -m 0644 "$file" "/usr/share/doc/n2n-central/$file"
     done
-    if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+    if [ -d management ]; then
+        install -d -m 0755 /usr/local/lib/n2n-central/management
+        for file in management/*; do
+            install -m 0644 "$file" "/usr/local/lib/n2n-central/management/${file##*/}"
+        done
+    fi
+    if [ -d /run/systemd/system ]; then systemctl daemon-reload || echo "Warning: daemon-reload failed; retry on running systemd" >&2; fi
     ;;
  uninstall)
     sh stop.sh
@@ -49,8 +55,13 @@ case "${1:-}" in
     for file in *.example *.md COPYING OPENSSL-LICENSE.txt BUILD-INFO.txt; do
         rm -f "/usr/share/doc/n2n-central/$file"
     done
-    if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+    if [ -d management ]; then
+        for file in management/*; do rm -f "/usr/local/lib/n2n-central/management/${file##*/}"; done
+        rmdir /usr/local/lib/n2n-central/management 2>/dev/null || :
+    fi
+    if [ -d /run/systemd/system ]; then systemctl daemon-reload || echo "Warning: daemon-reload failed; retry on running systemd" >&2; fi
     ;;
  *) echo "Usage: $0 install|upgrade|uninstall" >&2; exit 2 ;;
 esac
 echo 'Configuration and credentials retained. Start desired units explicitly after checking configuration.'
+

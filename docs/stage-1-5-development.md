@@ -141,3 +141,49 @@ Python management seven tests and offline signed-artifact verifier one test
 passed. Live socket/TAP, native CentOS 7 packages, actual agent install and
 browser visual acceptance are not claimed. CI and actual deployment remain
 release gates.
+
+
+## Third checkpoint — v3.0-central.3-dev.4
+
+Continues the Stage 1–5 development branch; this is not a stable release.
+
+- Stage 1: transient history enqueue failures affect recent health for 300
+  seconds rather than forever; a dead writer remains degraded. Persistent
+  counters retained. No changes to data-plane permissions or timers.
+- Stage 2: authenticated rendezvous challenge, verified response, migration
+  and rejection counters; initial registration and active endpoint
+  revalidation events. Counters are per Supernode process. No multi-socket
+  candidate probing, NAT classification or peer reflexive roaming yet.
+- Stage 3: shared version header for binaries and authenticated Edge version
+  report. Console exposes sample coverage and raw/effective availability
+  from the existing CLI; unknown values remain unknown.
+- Stage 4: atomic multi-host task submission and strict FIFO canary order,
+  preserving single concurrency, explicit confirmation, locally approved
+  signed artifact checks, agent isolation and manual review on failure.
+  Automatic distribution of signed packages and real installation/rollback
+  are not implemented in this checkpoint.
+- Stage 5: Slate design tokens, EN/ZH, light/dark/system, seven palettes,
+  density preferences, live snapshot overview, path/registration/candidate
+  diagnostics, additional filters and details, platform deployment command
+  generation, historical health/network events, audit export and batch
+  upgrade UI. Prototype feature parity is not yet complete (no traffic
+  time series, exact graphical topology, active probe action, independent
+  IPC identity or individual human accounts).
+
+Delivery: all core DEB/RPM/TAR artifacts now contain optional management
+files without automatically installing services or adding Python to the core
+runtime dependencies. The standalone management archive is also released.
+The old one-shot P2P workflow is retargeted to this branch/version; native,
+CentOS 7 VM, Debian, sanitizer, upstream and management/browser tests must
+pass before fast-forwarding the known main baseline and publishing a
+prerelease. Existing release tags and artifacts are never overwritten.
+Run-time version is checked against the package version at assembly.
+The browser tests use synthetic fixture API responses (no field deployment).
+
+Local gates: strict C builds and unit/surrogate tests passed; Python
+management and signature tests passed. Full live Unix socket test is
+blocked by the environment and Chromium executable is missing. Native
+RPM/DEB lifecycle, real browser run and field network remain CI/field gates.
+Installation failure logs for the actual deployed OS are not available;
+the package changes address verified packaging omissions and daemon-reload
+failure handling, not a proven diagnosis of every field installation error.

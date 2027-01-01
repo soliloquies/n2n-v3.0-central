@@ -118,7 +118,7 @@ def handler(controller, admin, viewer, origin, queue=None):
                     except (OSError, ValueError) as exc:
                         self.failure(exc)
                     return
-                if key not in READ and key not in ("configuration", "audit"):
+                if key not in READ and key not in ("configuration", "audit", "events", "stability"):
                     self.send_json(404, {"error": "not found"})
                     return
                 try:
@@ -165,8 +165,8 @@ def handler(controller, admin, viewer, origin, queue=None):
                 if agent:
                     identity = role[6:]
                     result = queue.claim(identity) if self.path.endswith("/claim") else queue.verify_running(identity, body) if self.path.endswith("/verify") else queue.report(identity, body)
-                elif queue and body.get("action") in ("upgrade-schedule", "upgrade-cancel", "upgrade-review", "upgrade-interrupt"):
-                    operation = {"upgrade-schedule": queue.schedule, "upgrade-cancel": queue.cancel,
+                elif queue and body.get("action") in ("upgrade-schedule", "upgrade-batch", "upgrade-cancel", "upgrade-review", "upgrade-interrupt"):
+                    operation = {"upgrade-schedule": queue.schedule, "upgrade-batch": queue.schedule_batch, "upgrade-cancel": queue.cancel,
                                  "upgrade-review": queue.review, "upgrade-interrupt": queue.interrupt}[body["action"]]
                     result = operation(body)
                 else:
@@ -224,3 +224,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

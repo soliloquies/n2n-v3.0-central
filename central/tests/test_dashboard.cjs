@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Browser smoke against deterministic synthetic API responses, not a live VPN.
+const {chromium}=require("playwright");
+const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
+const html=fs.readFileSync(path.join(__dirname,"../management/dashboard.html"),"utf8");
+const nodes=[{edge:"ci-one",community:"test",virtual_ip:"192.0.2.2",state:"online",transport:"udp",version:"v3.0-central.3-dev.4",health_policy:"required",platform:"linux-amd64"},{edge:"ci-two",community:"test",virtual_ip:"192.0.2.3",state:"offline",transport:"-",version:"UNKNOWN",health_policy:"optional"}];
+const data={session:{role:"admin",write_enabled:true,config_enabled:true,enrollment_enabled:true,upgrades_enabled:true,csrf:"fake-csrf"},status:"running version=v3.0-central.3-dev.4 uptime=120 communities=1 edges=2 online=1 tcp=0 udp=1 reload=ok",health:{health:"HEALTHY",online:1,enabled:2,exempt:1,unexpected_offline:0},nodes,communities:[{community:"test",subnet:"192.0.2.0/24",online:1,edges:2,allow_p2p:true}],paths:[{edge_a:"ci-one",edge_b:"ci-two",community:"test",path:"RELAY_FALLBACK",lease_seconds:10}],candidates:"EDGE COMMUNITY ENDPOINT VERIFIED_AGE(s) ACTIVE VALIDITY\nci-one test 192.0.2.5:1234 3 yes verified",p2p:"EDGE COMMUNITY REGISTRATION ENDPOINT PROOF AGE(s)\nci-one test REGISTERED 192.0.2.5:1234 challenge_verified 3",routes:[{community:"test",prefix:"198.51.100.0/24",next_hop:"192.0.2.2",owner:"ci-one",state:"ACTIVE"}],acl:"ID COMMUNITY PRIORITY SRC DST SRC_EDGE DST_EDGE ACTION HITS\nrule1 test 1 192.0.2.0/24 198.51.100.0/24 - - allow 3",statistics:"rx_bytes=100 tx_bytes=200 queue_drops=0 authentication_failures=0",stability:[{edge:"ci-one",community:"test",health:"STABLE",coverage_percent:98,availability_percent:100,effective_availability_percent:100}],events:[{time:"1798761600",event:"connect",edge:"ci-one",community:"test",reason:"registered"}],audit:[],upgrades:[],"upgrade-hosts":[{host:"ci-host",edges:["ci-one"],arch:"amd64",kind:"deb"}],configuration:{revision:"test",active_revision:"test",resources:[{kind:"community",id:"test",fields:{subnet:"192.0.2.0/24"}},{kind:"edge",id:"ci-one",fields:{community:"test",ip:"192.0.2.2",enabled:true}}]},"reload-preview":"OK"};
+(async()=>{
+ const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:["--no-sandbox"]});
+ try{
+ const page=await browser.newPage({viewport:{width:1440,height:900}});
+ const errors=[];page.on("pageerror",e=>errors.push(String(e)));
+ await page.route("http://central.test/**",async route=>{const u=new URL(route.request().url());if(u.pathname==="/")return route.fulfill({contentType:"text/html",body:html});const key=u.pathname.slice(5);if(key==="operation")return route.fulfill({json:{result:"validated; no changes applied"}});if(!(key in data))return route.fulfill({status:404,json:{error:"not found"}});return route.fulfill({json:data[key]})});
+ await page.goto("http://central.test/");await page.waitForFunction(()=>document.querySelector("#connection").textContent==="Connected");
+ for(const key of ["overview","nodes","communities","paths","candidates","routes","acl","health","statistics","deployment","upgrades","audit","settings"]){
+  await page.locator('nav button[data-key="'+key+'"]').click();
+  await page.waitForFunction(()=>document.querySelector("#state").textContent.startsWith("Updated"));
+  assert.equal(await page.locator("#content .notice.error").count(),0,key);
+  assert.ok(await page.locator("#content .panel, #content .metric").count(),key);
+ }
+ await page.locator("#lang").selectOption("zh-CN");await page.waitForFunction(()=>document.querySelector("#title").textContent==="设置");
+ await page.locator("#theme").selectOption("dark");assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
+ await page.reload();await page.waitForFunction(()=>document.querySelector("#title").textContent==="总览");
+ assert.equal(await page.locator("html").getAttribute("lang"),"zh-CN");
+ assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
+ await page.locator('nav button[data-key="nodes"]').click();await page.getByRole("button",{name:"新增节点"}).waitFor();
+ await page.getByRole("button",{name:"新增节点"}).click();await page.locator("dialog[open]").waitFor();await page.locator("#closeDialog").click();
+ await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
+ assert.deepEqual(errors,[]);
+ if(process.env.DASHBOARD_SCREENSHOT)await page.screenshot({path:process.env.DASHBOARD_SCREENSHOT,fullPage:true});
+ console.log("Dashboard: all 13 live-data pages (fixture API), bilingual, persistent dark theme, modal and mobile overflow PASS");
+ }finally{await browser.close()}
+})().catch(e=>{console.error(e);process.exit(1)});

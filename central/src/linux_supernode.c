@@ -42,7 +42,8 @@ typedef struct {
     uint64_t drops[ CENTRAL_PROXY_ARP+1 ],queue_drops,control_drops,data_drops,stale_drops,duplicate_rejections,replacements,transport_switches,session_timeouts,auth_fail,rx,tx,rxbytes,txbytes,start;
     const char *path;
     int reload_ok,history_fd,history_enabled;pid_t history_child;
-    uint64_t history_drops,last_sample,last_auth_event,last_queue_drop;
+    uint64_t history_drops,last_sample,last_auth_event,last_queue_drop,last_history_drop;
+    uint64_t p2p_challenges,p2p_verified,p2p_migrations,p2p_proof_rejected;
     observation obs[CENTRAL_MAX_EDGES];
     int p2p_fd;uint64_t p2p_next,p2p_tick_at;
     p2p_pair pairs[P2P_MAX_PAIRS];
@@ -91,7 +92,7 @@ static void event(server *s,const char *kind,const client *c,const char *reason)
         (long long)t,kind,c&&c->edge_id[0]?c->edge_id:"-",c&&c->community[0]?c->community:"-",
         c?(c->udp?"udp":"tcp"):"-",(unsigned long long)(c?c->generation:0),
         c&&c->edge_id[0]?is_planned(s,c->edge_id,t):0,reason);
-    if(s->history_enabled&&n>0&&(size_t)n<sizeof(row)&&!history_emit(s->history_fd,row))s->history_drops++;
+    if(s->history_enabled&&n>0&&(size_t)n<sizeof(row)&&!history_emit(s->history_fd,row)){s->history_drops++;s->last_history_drop=now_sec();}
 }
 static void authentication_failure(server *s,client *c,const char *reason) {
     s->auth_fail++;
@@ -130,7 +131,7 @@ static void sample_history(server *s) {
     if(!s->history_enabled)return;
     if(s->history_child>0&&waitpid(s->history_child,NULL,WNOHANG)==s->history_child) {
         s->history_child=0;if(s->history_fd>=0)close(s->history_fd);s->history_fd=-1;
-        s->history_drops++;fprintf(stderr,"history writer stopped; relay continues\n");
+        s->history_drops++;s->last_history_drop=t;fprintf(stderr,"history writer stopped; relay continues\n");
     }
     for(size_t i=0;i<s->cfg->authz->edge_count;i++) {
         central_edge_auth *e=&s->cfg->authz->edges[i];client *c=find_client(s,s->sessions.live[i].channel);
@@ -142,7 +143,7 @@ static void sample_history(server *s) {
           (unsigned long long)(c?c->rx_packets:0),(unsigned long long)(c?c->tx_packets:0),
           (unsigned long long)(c?c->rxbytes:0),(unsigned long long)(c?c->txbytes:0),
           (unsigned long long)(c?c->violations:0),o?o->local:0,health_exempt(e,wall));
-        if(s->history_enabled&&n>0&&(size_t)n<sizeof(row)&&!history_emit(s->history_fd,row))s->history_drops++;
+        if(s->history_enabled&&n>0&&(size_t)n<sizeof(row)&&!history_emit(s->history_fd,row)){s->history_drops++;s->last_history_drop=now_sec();}
     }
 }
 static int enqueue(server *s,client *c,const uint8_t *data,size_t len,const central_dispatch *route) {
@@ -189,20 +190,25 @@ static void p2p_rendezvous(server *s) {
         if(p2p_proof_valid(packet,(size_t)n,"N2PA",c->generation,c->p2p_secret)){
             if(!c->p2p_challenge||t-c->p2p_challenge_at>5||
                p2p_get64(packet+12)!=c->p2p_challenge||
-               !p2p_endpoint_equal(&from,&c->p2p_pending))return;
-            c->p2p_challenge=0;p2p_remember(c->candidates,&from,t);
-            (void)p2p_select_verified(&c->p2p_endpoint,&c->p2p_seen,&from,t);return;
+               !p2p_endpoint_equal(&from,&c->p2p_pending)){s->p2p_proof_rejected++;return;}
+            c->p2p_challenge=0;p2p_remember(c->candidates,&from,t);s->p2p_verified++;
+            int initial=!c->p2p_seen,changed=!initial&&!p2p_endpoint_equal(&c->p2p_endpoint,&from);
+            if(p2p_select_verified(&c->p2p_endpoint,&c->p2p_seen,&from,t)){
+                if(initial)event(s,"p2p",c,"registered");
+                if(changed){s->p2p_migrations++;event(s,"p2p",c,"endpoint_revalidated");}
+            }
+            return;
         }
         if(!p2p_proof_valid(packet,(size_t)n,"N2P2",c->generation,c->p2p_secret)||
-           p2p_get64(packet+12)<=c->p2p_seq)return;
+           p2p_get64(packet+12)<=c->p2p_seq){s->p2p_proof_rejected++;return;}
         /* At most one challenge per second per authenticated session. */
         if(c->p2p_challenge_at&&t-c->p2p_challenge_at<1)return;
         c->p2p_seq=p2p_get64(packet+12);
         uint64_t challenge=0;
         if(RAND_bytes((uint8_t*)&challenge,sizeof(challenge))!=1||!challenge)return;
         c->p2p_pending=from;c->p2p_challenge=challenge;c->p2p_challenge_at=t;
-        if(p2p_proof(packet,"N2PC",c->generation,challenge,c->p2p_secret))
-            (void)sendto(s->p2p_fd,packet,P2P_REG_SIZE,MSG_DONTWAIT,(struct sockaddr*)&from,len);
+        if(p2p_proof(packet,"N2PC",c->generation,challenge,c->p2p_secret)&&
+           sendto(s->p2p_fd,packet,P2P_REG_SIZE,MSG_DONTWAIT,(struct sockaddr*)&from,len)==P2P_REG_SIZE)s->p2p_challenges++;
         return;
     }
     struct sockaddr_in control={0};socklen_t control_len=sizeof(control);
@@ -568,7 +574,7 @@ static void management(server *s,int fd) {
         }
         APP("]\n");
     }else if(!strcmp(cmd,"status")) {
-        APP("running version=v3.0-central.3-dev.3 uptime=%llu communities=%zu edges=%zu online=%zu tcp=%zu udp=%zu reload=%s\n",
+        APP("running version=" CENTRAL_VERSION " uptime=%llu communities=%zu edges=%zu online=%zu tcp=%zu udp=%zu reload=%s\n",
             (unsigned long long)(now_sec()-s->start),s->cfg->authz->community_count,s->cfg->authz->edge_count,online,online-udp,udp,s->reload_ok?"ok":"failed");
     }else if(!strcmp(cmd,"health")||!strcmp(cmd,"health-json")) {
         size_t enabled=0,expected=0,planned=0,unexpected=0,exempt=0,exempt_offline=0;time_t now=time(NULL);
@@ -583,7 +589,7 @@ static void management(server *s,int fd) {
             if(!live)unexpected++;
         }
         const char *health=!expected?"UNKNOWN":unexpected==expected?"CRITICAL":
-            unexpected||!s->reload_ok||(s->last_queue_drop&&now_sec()-s->last_queue_drop<300)||s->history_drops||(s->history_enabled&&s->history_fd<0)?"DEGRADED":"HEALTHY";
+            unexpected||!s->reload_ok||(s->last_queue_drop&&now_sec()-s->last_queue_drop<300)||(s->last_history_drop&&now_sec()-s->last_history_drop<300)||(s->history_enabled&&s->history_fd<0)?"DEGRADED":"HEALTHY";
         if(!strcmp(cmd,"health-json"))APP("{\"health\":\"%s\",\"online\":%zu,\"enabled\":%zu,\"required_now\":%zu,\"exempt\":%zu,\"exempt_offline\":%zu,\"planned_offline\":%zu,\"unexpected_offline\":%zu,\"queue_drops_since_start\":%llu,\"history_enqueue_failures\":%llu,\"reload_ok\":%s,\"rtt\":null,\"loss\":null}\n",
             health,online,enabled,expected,exempt,exempt_offline,planned,unexpected,(unsigned long long)s->queue_drops,
             (unsigned long long)s->history_drops,s->reload_ok?"true":"false");
@@ -769,6 +775,9 @@ static void management(server *s,int fd) {
         APP("control_queue_drops=%llu data_queue_drops=%llu stale_queue_drops=%llu duplicate_rejections=%llu stale_replacements=%llu session_timeouts=%llu\n",
             (unsigned long long)s->control_drops,(unsigned long long)s->data_drops,(unsigned long long)s->stale_drops,
             (unsigned long long)s->duplicate_rejections,(unsigned long long)s->replacements,(unsigned long long)s->session_timeouts);
+        APP("p2p_challenges=%llu p2p_verified=%llu p2p_migrations=%llu p2p_proof_rejected=%llu\n",
+            (unsigned long long)s->p2p_challenges,(unsigned long long)s->p2p_verified,
+            (unsigned long long)s->p2p_migrations,(unsigned long long)s->p2p_proof_rejected);
     }else if(!strcmp(cmd,"list")||!strncmp(cmd,"show ",5)||!strncmp(cmd,"disconnect ",11)) {
         int all=!strcmp(cmd,"list"),disc=!strncmp(cmd,"disconnect ",11),found=0;
         const char *id=all?cmd:cmd+(disc?11:5);
@@ -903,3 +912,4 @@ done:
     history_stop(s->history_fd,s->history_child);
     central_server_candidate_free(s->cfg);free(s);return rc;
 }
+

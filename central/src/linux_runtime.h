@@ -3,6 +3,7 @@
 #define CENTRAL_LINUX_RUNTIME_H
 #define _GNU_SOURCE
 #include "central_startup.h"
+#include "central_version.h"
 #include "central_sessions.h"
 #include <openssl/err.h>
 #include <openssl/hmac.h>
@@ -40,7 +41,7 @@
 #endif
 #define CENTRAL_SOCKET "/run/n2n-central/control.sock"
 static inline void version(void) {
-    puts("Project: n2n-v3.0-central\nVersion: v3.0-central.3-dev.3\n"
+    puts("Project: n2n-v3.0-central\nVersion: " CENTRAL_VERSION "\n"
          "Architecture: linux-" CENTRAL_CPU "\nGit Commit: " CENTRAL_GIT_COMMIT
          "\nBuild Date: " CENTRAL_BUILD_DATE);
 }
@@ -72,3 +73,4 @@ static inline int unix_address(const char *path,struct sockaddr_un *a) {
     strcpy(a->sun_path,path);return 1;
 }
 #endif
+

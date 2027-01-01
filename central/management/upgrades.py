@@ -58,23 +58,32 @@ class UpgradeQueue:
                 for host, data in self.agents.items()]
 
     def schedule(self, body):
-        host = name(body.get("host"))
-        version = body.get("version")
-        if host not in self.agents or not isinstance(version, str) or not VERSION.fullmatch(version):
-            raise Rejected("unknown host or invalid version")
+        return self.schedule_batch({"hosts": [body.get("host")], "version": body.get("version"),
+                                    "confirm": body.get("confirm")})[0]
+
+    def schedule_batch(self, body):
+        hosts, version = body.get("hosts"), body.get("version")
+        if not isinstance(hosts, list) or not hosts or len(hosts) > 256:
+            raise Rejected("select at least one host")
+        hosts = [name(host) for host in hosts]
+        if len(set(hosts)) != len(hosts) or any(host not in self.agents for host in hosts):
+            raise Rejected("unknown or duplicate host")
+        if not isinstance(version, str) or not VERSION.fullmatch(version):
+            raise Rejected("invalid version")
         if body.get("confirm") is not True:
             raise Rejected("explicit confirmation required")
         with self.controller.lock():
             rows = self.records()
-            if any(row["host"] == host and row["state"] not in TERMINAL for row in rows):
+            if any(row["host"] in hosts and row["state"] not in TERMINAL for row in rows):
                 raise Rejected("host already has a pending or active task")
-            job = {"id": uuid.uuid4().hex, "host": host, "version": version,
-                   "edges": self.agents[host]["edges"], "state": "queued",
-                   "created": int(time.time()), "updated": int(time.time())}
-            self.controller.audit("upgrade-schedule", host, "requested", version)
-            rows.append(job)
-            self.save(rows)
-            return job
+            now = int(time.time())
+            jobs = [{"id": uuid.uuid4().hex, "host": host, "version": version,
+                     "edges": self.agents[host]["edges"], "state": "queued",
+                     "created": now, "updated": now} for host in hosts]
+            for job in jobs:
+                self.controller.audit("upgrade-schedule", job["host"], "requested", version)
+            self.save(rows + jobs)
+            return jobs
 
     def cancel(self, body):
         if body.get("confirm") is not True:
@@ -100,7 +109,9 @@ class UpgradeQueue:
                    for row in rows):
                 return None
             for row in rows:
-                if row["state"] == "queued" and row["host"] == host:
+                if row["state"] == "queued":
+                    if row["host"] != host:
+                        return None
                     row.update(state="claimed", updated=int(time.time()))
                     self.controller.audit("upgrade-claim", host, "confirmed", row["id"], actor="agent-"+host)
                     self.save(rows)
@@ -175,3 +186,4 @@ class UpgradeQueue:
                     self.save(rows)
                     return row
         raise Rejected("task is not active")
+

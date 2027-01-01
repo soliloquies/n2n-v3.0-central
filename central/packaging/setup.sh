@@ -15,4 +15,5 @@ fi
 if [ ! -e /var/lib/n2n-central ] && [ ! -L /var/lib/n2n-central ]; then
     install -d -m 0700 -o n2n-central -g n2n-central /var/lib/n2n-central
 fi
-if [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+if [ -d /run/systemd/system ]; then systemctl daemon-reload || echo "Warning: daemon-reload failed; retry on running systemd" >&2; fi
+

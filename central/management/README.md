@@ -31,8 +31,13 @@ material during migration. Check `n2n-central-supernode --config
 /etc/n2n-central/supernode.conf --check-config` as the service account first.
 Do not edit the authorization file with other tools concurrently.
 
-Install source files from this bundle in a root-owned, non-writable
-directory:
+Starting with v3.0-central.3-dev.4, the Linux AMD64 RPM, DEB and core tar
+also ship the management files in `/usr/local/lib/n2n-central/management`.
+The standalone management tarball remains available and has independent
+SHA256SUMS. None of these installs or enables a Web or agent service, and
+the core packages do not require Python. On CentOS 7 select an existing
+Python 3.6+ interpreter (3.9+ recommended) in the unit explicitly. For manual
+standalone bundle installation use a root-owned, non-writable directory:
 
 ```sh
 sudo install -d -m 755 /usr/local/lib/n2n-central/management
@@ -129,7 +134,7 @@ hosts are explicitly refused.
 The optional service/timer examples are NOT installed or enabled automatically.
 First use a disposable host to validate manual claim with --execute, rollback,
 and recovery. Only after acceptance enable polling via the timer. The queue is
-one active job globally; failed/rolled-back/interrupted jobs block other claims
+one active job globally, strictly in enqueue order; batch ordering selects the first canary host, failed/rolled-back/interrupted jobs block other claims
 until operator review. All expected Edges must report target version and online
 before success. This is control-plane confirmation, not end-to-end reachability.
 A crash mid-install leaves a journal requiring manual inspection; do not clear
@@ -143,3 +148,18 @@ individual user accounts, audit rotation, package distribution/signing service,
 browser visual acceptance, real DEB/RPM upgrade and rollback, CentOS 7 and
 long-run real network tests remain pending. Do not deploy to production solely
 on passing unit tests.
+
+
+## Dashboard (dev.4)
+
+English / 简体中文, light / dark / system, seven Slate accent palettes and
+three densities are stored in browser-local preferences only. The live
+overview displays snapshots and distributions, not synthetic bandwidth.
+Events and sample-based health history use fixed read-only 24-hour local
+CLI queries; missing history is reported unavailable. Deployment generates
+platform-specific commands to install the approved artifact and transfer
+the private configuration, never re-displays existing secret credentials.
+Select multiple upgrade hosts in execution order; the entire host shares
+one package. Existing local approvals for both signed target and rollback
+packages are unchanged. Network event exports can contain sensitive node IDs;
+store privately.
