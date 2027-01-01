@@ -25,6 +25,15 @@ int main(void) {
     local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);remote.sin_addr.s_addr=htonl(0xc0000201);
     CHECK(!p2p_endpoint_scope_compatible(&local,&remote));
     CHECK(p2p_endpoint_scope_compatible(&local,&local));
+    local.sin_family=remote.sin_family=AF_INET;local.sin_port=remote.sin_port=htons(1234);
+    p2p_candidate candidates[P2P_CANDIDATES]={0};
+    struct sockaddr_in active={0};uint64_t seen=0;
+    p2p_remember(candidates,&local,10);p2p_remember(candidates,&remote,11);
+    CHECK(candidates[0].verified==10&&candidates[1].verified==11);
+    CHECK(p2p_select_verified(&active,&seen,&local,10));
+    CHECK(!p2p_select_verified(&active,&seen,&remote,11)&&p2p_endpoint_equal(&active,&local)&&seen==10);
+    CHECK(p2p_select_verified(&active,&seen,&remote,10+P2P_SWITCH_STALE)&&p2p_endpoint_equal(&active,&remote));
+    p2p_remember(candidates,&remote,20);CHECK(candidates[1].verified==20);
     central_authz *a=calloc(1,sizeof(*a));CHECK(a);
     a->edge_count=2;a->community_count=1;
     for(size_t i=0;i<2;i++){

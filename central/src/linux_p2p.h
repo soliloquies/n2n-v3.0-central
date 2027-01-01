@@ -9,6 +9,8 @@ static const uint8_t p2p_cap2[8]={'N','2','P','C','A','P',2,0};
 #define P2P_LEASE 15u
 #define P2P_REFRESH 5u
 #define P2P_READY 4u
+#define P2P_CANDIDATES 4u
+#define P2P_SWITCH_STALE 5u
 #define P2P_MAX_PAIRS 256u
 #define P2P_EDGE_PAIRS 64u
 #define P2P_REG_SIZE 52u
@@ -31,6 +33,22 @@ static inline int p2p_endpoint_equal(const struct sockaddr_in *a,const struct so
 static inline int p2p_endpoint_valid(const struct sockaddr_in *a) {
     uint32_t ip=ntohl(a->sin_addr.s_addr);
     return a->sin_family==AF_INET&&a->sin_port&&ip&&ip!=UINT32_MAX&&(ip>>24)<224&&(ip>>24)!=0;
+}
+typedef struct {struct sockaddr_in endpoint;uint64_t verified;} p2p_candidate;
+static inline void p2p_remember(p2p_candidate slots[P2P_CANDIDATES],const struct sockaddr_in *addr,uint64_t now){
+    size_t slot=0;
+    for(size_t i=0;i<P2P_CANDIDATES;i++){
+        if(slots[i].verified&&p2p_endpoint_equal(&slots[i].endpoint,addr)){slot=i;break;}
+        if(slots[i].verified<slots[slot].verified)slot=i;
+    }
+    slots[slot].endpoint=*addr;slots[slot].verified=now;
+}
+static inline int p2p_select_verified(struct sockaddr_in *active,uint64_t *seen,const struct sockaddr_in *verified,uint64_t now){
+    /* Keep a freshly proven active path rather than bouncing between WANs.
+     * Only a newly verified candidate can migrate; cached endpoints never
+     * become active solely because they were seen in the past. */
+    if(*seen&&now>=*seen&&now-*seen<P2P_SWITCH_STALE&&!p2p_endpoint_equal(active,verified))return 0;
+    *active=*verified;*seen=now;return 1;
 }
 /* Loopback is reachable only when both observations are local to the
  * same rendezvous host. Never grant a remote Edge its own loopback. */

@@ -160,3 +160,12 @@
 `v3.0-central.3-dev.2`，实现和未完成项见
 [Stage 1–5 implementation checkpoint](docs/stage-1-5-development.md)。
 此检查点不代表 Stage 1–5 已完整验收；保持现网和发布状态不变。
+
+## 11. 2027-01-01 — 全能管控扩展开发检查点
+
+维护者要求继续完善 Stage 1–5，并将 Web 扩展至可操作管理端。
+集成候选 `v3.0-central.3-dev.3`；本次实现详见
+[开发检查点](docs/stage-1-5-development.md#second-checkpoint--v30-central3-dev3)、
+[可选管理组件部署与安全约束](central/management/README.md)。
+所有功能仍须按 Stage 6 验收门槛执行；尤其是多 WAN 实网、真实
+DEB/RPM 安装/回滚、浏览器及管理权限审查。暂不合并 main 或发布。

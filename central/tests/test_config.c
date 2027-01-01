@@ -47,6 +47,9 @@ int main(void) {
     CHECK(central_edge_config_parse(EDGE "interface=n2nc1",strlen(EDGE "interface=n2nc1"),&e,NULL,NULL)&&!strcmp(e.interface,"n2nc1"));
     CHECK(central_edge_config_parse(EDGE "interface=auto",strlen(EDGE "interface=auto"),&e,NULL,NULL)&&!strcmp(e.interface,"auto"));
     CHECK(central_edge_config_parse(EDGE "interface=tap-foo_1.abcde",strlen(EDGE "interface=tap-foo_1.abcde"),&e,NULL,NULL));
+    CHECK(!strcmp(e.p2p_bind,"0.0.0.0"));
+    CHECK(central_edge_config_parse(EDGE "p2p-bind=192.0.2.1",strlen(EDGE "p2p-bind=192.0.2.1"),&e,NULL,NULL)&&!strcmp(e.p2p_bind,"192.0.2.1"));
+    bad_edge(EDGE "p2p-bind=::1");bad_edge(EDGE "p2p-bind=256.0.0.1");
     bad_edge(EDGE "interface=all");bad_edge(EDGE "interface=default");
     bad_edge(EDGE "interface=");bad_edge(EDGE "interface=abcdefghijklmnop");
     bad_edge(EDGE "interface=n2nc%d");bad_edge(EDGE "interface=../lo");

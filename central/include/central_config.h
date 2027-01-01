@@ -24,6 +24,7 @@ typedef struct {
     char key[CENTRAL_KEY_MAX+1u];
     central_transport_mode transport;
     char interface[CENTRAL_INTERFACE_MAX+1u];
+    char p2p_bind[16];
 } central_edge_config;
 
 /* Parse complete candidate; output is unchanged on failure. Error reason

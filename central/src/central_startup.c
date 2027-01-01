@@ -17,7 +17,7 @@ void central_edge_candidate_free(central_edge_candidate *c) {
 static void clear_buffer(char *p,size_t cap) {
     if(p) {central_secret_clear(p,cap);free(p);}
 }
-central_server_candidate *central_server_load(const char *path,size_t *line,const char **reason) {
+central_server_candidate *central_server_load_edges(const char *path,const char *override_edges,size_t *line,const char **reason) {
     central_server_candidate *c=calloc(1,sizeof(*c));
     size_t cap=CENTRAL_CONFIG_MAX+1u,n;
     char *buf=malloc(cap);
@@ -37,8 +37,10 @@ central_server_candidate *central_server_load(const char *path,size_t *line,cons
     if(!central_server_decode(buf,&c->identity)) goto fail;
     central_secret_clear(buf,CENTRAL_KEY_MAX+2u);
     error="cannot read private authorization config";
-    n=central_private_read(c->config.edge_config,buf,cap);
+    n=central_private_read(override_edges?override_edges:c->config.edge_config,buf,cap);
     if(!n) goto fail;
+    unsigned digest_len=0;
+    if(EVP_Digest(buf,n,c->authz_digest,&digest_len,EVP_sha256(),NULL)!=1||digest_len!=32)goto fail;
     c->authz=central_authz_parse(buf,n,&error_line,&error);
     if(!c->authz) goto fail;
     error="invalid authorization credentials or secure transport policy";
@@ -53,6 +55,9 @@ fail:
     if(line) *line=error_line;
     if(reason) *reason=error;
     return NULL;
+}
+central_server_candidate *central_server_load(const char *path,size_t *line,const char **reason) {
+    return central_server_load_edges(path,NULL,line,reason);
 }
 central_edge_candidate *central_edge_load(const char *path,size_t *line,const char **reason) {
     central_edge_candidate *c=calloc(1,sizeof(*c));

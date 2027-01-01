@@ -6,3 +6,6 @@ transport=auto
 
 # Optional: explicit TAP name (default n2nc0), or auto for a free n2ncN.
 # interface=n2nc0
+
+# Optional local IPv4 for P2P rendezvous and direct data socket (control independent).
+# p2p-bind=0.0.0.0

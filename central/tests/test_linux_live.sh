@@ -27,6 +27,12 @@ sed "s/transport=tcp/transport=udp/" "$d/one.conf" > "$d/one-udp.conf"
 sed '/\[edge:two\]/,/\[edge:three\]/{s/enabled=true/enabled=false/;}' "$d/edges.conf" > "$d/disabled"
 printf 'invalid\n' > "$d/invalid"
 printf 'listen=127.0.0.1\nport=%s\nedge-config=%s/edges.conf\nserver-key-file=%s/server.key\nallow-tcp=true\nallow-udp=true\n' "$port" "$d" "$d" > "$d/server.conf"
+"$server" --config "$d/server.conf" --check-config
+"$server" --config "$d/server.conf" --check-edges "$d/disabled"
+if "$server" --config "$d/server.conf" --check-edges "$d/invalid"; then
+    echo "invalid candidate accepted" >&2; exit 1
+fi
+"$server" --config "$d/server.conf" --check-config
 (ulimit -n 1024; exec "$server" --config "$d/server.conf" --socket "$d/control.sock" --history-dir "$d/history") &
 pid=$!
 for i in 1 2 3 4 5; do

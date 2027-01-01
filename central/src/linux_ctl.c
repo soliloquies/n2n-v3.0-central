@@ -156,6 +156,7 @@ static int usage(void) {
     fputs("Usage: n2n-central-ctl [--socket PATH] [--history-dir PATH] COMMAND\n"
           "status | statistics | list [--raw|--wide|--json|--csv] | show ID [--wide] | disconnect ID | reconnect ID | reconnect --community NAME | reload [--check|--diff]\n"
           "health [--json] | paths [--community NAME] | routes [--community NAME|--edge ID|--json] | route-get --community NAME IP | acl [--community NAME] [--statistics]\n"
+          "communities | config-revision | acl-test EDGE SRC DST\n"
           "stability [ID] [--period 24h|72h|7d] [--community NAME] [--local] [--json]\n"
           "events [ID] [--last N] [--since 24h] [--community NAME] | watch [--interval SECONDS]\n",stderr);
     return 1;
@@ -216,6 +217,12 @@ int main(int argc,char **argv) {
     if(!strcmp(command,"route-get")){
         if(argc-i!=3||strcmp(argv[i],"--community")||strlen(argv[i+1])>63||strlen(argv[i+2])>15)return usage();
         snprintf(cmd,sizeof(cmd),"route-get %s %s",argv[i+1],argv[i+2]);return query(path,cmd);
+    }
+    if(!strcmp(command,"communities")&&i==argc)return query(path,"communities-json");
+    if(!strcmp(command,"config-revision")&&i==argc)return query(path,"config-revision");
+    if(!strcmp(command,"acl-test")){
+        if(argc-i!=3||!safe_name(argv[i])||strlen(argv[i])>63||strlen(argv[i+1])>15||strlen(argv[i+2])>15)return usage();
+        snprintf(cmd,sizeof(cmd),"acl-test %s %s %s",argv[i],argv[i+1],argv[i+2]);return query(path,cmd);
     }
     if(!strcmp(command,"acl")){
         const char *filter="";

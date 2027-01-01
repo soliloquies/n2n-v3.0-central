@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll for approved Central host upgrades
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=60s
+Unit=n2n-central-upgrade-agent.service
+
+[Install]
+WantedBy=timers.target

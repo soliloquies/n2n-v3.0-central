@@ -112,3 +112,32 @@ acceptance, production-like NAT and at least 72-hour soak are not verified.
 
 Keep this as a development branch/PR until CI and remaining requirements
 are closed. Do not merge or publish as a final five-stage implementation.
+
+## Second checkpoint — v3.0-central.3-dev.3
+
+This checkpoint supersedes the earlier read-only and offline-verification-only
+limitations. It is still a development candidate.
+
+| Stage | New code | Remaining |
+| --- | --- | --- |
+| 1 | Fix strict compiler shadow warning; SHA256 revision of active authorization data; non-mutating full C configuration validation, CLI ACL simulation, community inventory | Real precise impact verification and long-run transport/revocation behavior |
+| 2 | Four independently proven rendezvous endpoints retained per session, refresh and five-second active path hysteresis; explicit single local IPv4 UDP bind; candidate diagnostics | Simultaneous multi-interface probing, peer-reflexive roaming, NAT classification, scoring, WAN field tests |
+| 3 | Authenticated version/architecture reporting for new peers; health policy editable via Web | Legacy UNKNOWN, no attestation, broader OS/timezone metrics still pending |
+| 4 | Persistent host-grouped authenticated upgrade queue, one active canary, operator review gate, opt-in agent with preapproved signed target AND rollback artifacts, local package identity/version checks, server confirmation, persisted recovery marker | Build signing and package distribution, actual root installation/rollback test, community bulk scheduling, field acceptance |
+| 5 | Optional writable Web: node/community/ACL CRUD, key rotation and config download, routes, policy simulation, reconnect, configuration validation/transaction, admin/viewer/agent authentication, CSRF, audit and upgrade task actions | Separate restricted IPC identity, named humans, rate limiting via proxy, individual deployment platform instructions, browser responsive verification |
+
+The management service is separate and non-root, but uses the same UID and
+socket as Supernode. No new service is installed or activated by the core
+packages. Optional management source tarball and service examples only.
+See [deployment documentation](../central/management/README.md).
+The Web UI does not provide a general shell or arbitrary remote installer.
+
+Local verification: strict GCC -O2 -std=c99 -Wall -Wextra -Werror -pedantic
+builds for four applications and all twelve C test binaries; guard, authz,
+wire, config, routes, TLS/DTLS, P2P, P2P Edge surrogate, startup, keygen and
+history test execution passed. Offline actual core candidate validation accepted
+valid candidate and rejected invalid one without modifying the active file.
+Python management seven tests and offline signed-artifact verifier one test
+passed. Live socket/TAP, native CentOS 7 packages, actual agent install and
+browser visual acceptance are not claimed. CI and actual deployment remain
+release gates.

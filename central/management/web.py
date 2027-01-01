@@ -1,50 +1,45 @@
 #!/usr/bin/env python3
-"""Optional local read-only management UI. Requires a private admin token."""
+"""Optional loopback Central management, with explicit admin/viewer roles."""
 import argparse
 import base64
+import binascii
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
-import socket
+import secrets
 import stat
-from urllib.parse import urlsplit
+import subprocess
+import time
+from urllib.parse import urlsplit, parse_qs
 
-COMMANDS = {"status": "status", "health": "health-json", "nodes": "list-json",
-            "paths": "paths", "candidates": "p2p", "routes": "routes json",
-            "acl": "acl", "statistics": "statistics"}
-JSON_KEYS = {"health", "nodes", "routes"}
-MAX_RESPONSE = 200000
+from control import Controller, READ, Rejected, Uncertain, private_read
+from verify_upgrade import unique
+from upgrades import UpgradeQueue
 
-def query(path, key):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
-        client.settimeout(3)
-        client.connect(path)
-        client.sendall(COMMANDS[key].encode("ascii"))
-        data, _, flags, _ = client.recvmsg(MAX_RESPONSE)
-        if flags & socket.MSG_TRUNC or not data or data.startswith(b"ERROR"):
-            raise ValueError("management response unavailable")
-    result = data.decode("utf-8")
-    return json.loads(result) if key in JSON_KEYS else result
+MAX_BODY = 32768
 
 def token_read(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as token_file:
-        st = os.fstat(token_file.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
-            raise ValueError("private owned token file required")
-        token = token_file.read(129).strip()
+    token = private_read(path, 130).strip()
     if not 32 <= len(token) <= 128 or any(c < 33 or c > 126 for c in token):
         raise ValueError("use a random printable token of at least 32 characters")
     return token
 
-def handler(control_path, token):
+def handler(controller, admin, viewer, origin, queue=None):
     page = Path(__file__).with_name("dashboard.html").read_bytes()
-    expected = b"admin:" + token
+    csrf = secrets.token_urlsafe(32)
+    origin_parts = urlsplit(origin)
+    host = origin_parts.netloc
+    if (origin_parts.scheme not in ("http", "https") or not host or origin_parts.path or
+            origin_parts.query or origin_parts.fragment or origin_parts.username):
+        raise ValueError("origin must be an exact HTTP(S) origin")
+    # Deliberately no X-Forwarded-* trust. Reverse proxy must preserve Host.
     class Handler(BaseHTTPRequestHandler):
+        server_version = "CentralManagement"
+        sys_version = ""
         def log_message(self, *_):
-            pass  # no endpoint, query or authorization logs
+            pass
         def response(self, status, body, mime="application/json"):
             self.send_response(status)
             self.send_header("Content-Type", mime)
@@ -53,50 +48,162 @@ def handler(control_path, token):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
             if status == 401:
                 self.send_header("WWW-Authenticate", 'Basic realm="n2n-central"')
             self.end_headers()
             self.wfile.write(body)
-        def do_GET(self):
-            # No wildcard routes, no user-controlled commands, no mutations.
+        def send_json(self, status, data):
+            self.response(status, json.dumps(data, ensure_ascii=True).encode())
+        def role(self):
+            if self.headers.get("Host") != host:
+                self.send_json(403, {"error": "unexpected Host"})
+                return None
             try:
                 header = self.headers.get("Authorization", "")
                 supplied = base64.b64decode(header[6:], validate=True) if header.startswith("Basic ") and len(header) < 256 else b""
-            except ValueError:
+            except (ValueError, binascii.Error):
                 supplied = b""
-            if not hmac.compare_digest(expected, supplied):
-                self.response(401, b'{"error":"authentication required"}')
+            if hmac.compare_digest(b"admin:" + admin, supplied):
+                return "admin"
+            if viewer and hmac.compare_digest(b"viewer:" + viewer, supplied):
+                return "viewer"
+            if queue and supplied.startswith(b"agent-"):
+                for identity, data in queue.agents.items():
+                    expected = ("agent-"+identity+":"+data["token"]).encode("ascii")
+                    if hmac.compare_digest(expected, supplied):
+                        return "agent:"+identity
+            # Bound authentication attempts, without trusting spoofable forwarded IP.
+            time.sleep(.15)
+            self.send_json(401, {"error": "authentication required"})
+            return None
+        def failure(self, exc):
+            if isinstance(exc, Uncertain):
+                self.send_json(409, {"error": str(exc), "uncertain": True})
+            elif isinstance(exc, Rejected):
+                self.send_json(409, {"error": str(exc)})
+            else:
+                self.send_json(503, {"error": "management operation unavailable"})
+        def do_GET(self):
+            role = self.role()
+            if not role:
+                return
+            if role.startswith("agent:"):
+                self.send_json(403, {"error":"agent access limited to task endpoints"})
                 return
             path = urlsplit(self.path).path
             if path == "/":
                 self.response(200, page, "text/html; charset=utf-8")
-            elif path.startswith("/api/") and path[5:] in COMMANDS:
+            elif path == "/api/session":
+                self.send_json(200, {"role": role, "write_enabled": role == "admin" and bool(controller.state),
+                                     "config_enabled": role == "admin" and bool(controller.edges),
+                                     "enrollment_enabled": role == "admin" and bool(controller.enrollment_server),
+                                     "upgrades_enabled": role == "admin" and queue is not None,
+                                     **({"csrf": csrf} if role == "admin" else {})})
+            elif path in ("/api/route-get","/api/acl-test"):
                 try:
-                    data = query(control_path, path[5:])
-                    self.response(200, json.dumps(data).encode())
-                except (OSError, UnicodeError, ValueError):
-                    self.response(503, b'{"error":"management data unavailable"}')
+                    self.send_json(200, controller.diagnostic(path[5:],parse_qs(urlsplit(self.path).query,strict_parsing=True)))
+                except (OSError, ValueError) as exc:
+                    self.failure(exc)
+            elif path.startswith("/api/"):
+                key = path[5:]
+                if key in ("configuration", "audit", "upgrades", "upgrade-hosts") and role != "admin":
+                    self.send_json(403, {"error": "admin required"})
+                    return
+                if key in ("upgrades", "upgrade-hosts") and queue:
+                    try:
+                        self.send_json(200, queue.records() if key == "upgrades" else queue.inventory())
+                    except (OSError, ValueError) as exc:
+                        self.failure(exc)
+                    return
+                if key not in READ and key not in ("configuration", "audit"):
+                    self.send_json(404, {"error": "not found"})
+                    return
+                try:
+                    self.send_json(200, controller.read(key))
+                except (OSError, ValueError, KeyError, UnicodeError, subprocess.SubprocessError) as exc:
+                    self.failure(exc)
             else:
-                self.response(404, b'{"error":"not found"}')
+                self.send_json(404, {"error": "not found"})
         def do_POST(self):
-            self.response(405, b'{"error":"read only"}')
+            role = self.role()
+            if not role:
+                return
+            agent = role.startswith("agent:")
+            if agent:
+                if (not queue or self.path not in ("/api/agent/claim", "/api/agent/report", "/api/agent/verify") or
+                        self.headers.get("Origin") is not None or self.headers.get("X-Central-Agent") != "1"):
+                    self.send_json(403, {"error": "agent request denied"})
+                    return
+            else:
+                if role != "admin" or not controller.state:
+                    self.send_json(403, {"error": "write access denied"})
+                    return
+                if (self.headers.get("Origin") != origin or
+                        not hmac.compare_digest(self.headers.get("X-Central-CSRF", ""), csrf)):
+                    self.send_json(403, {"error": "origin or CSRF check failed"})
+                    return
+                if self.path != "/api/operation":
+                    self.send_json(404, {"error": "not found"})
+                    return
+            if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
+                self.send_json(415, {"error": "JSON request required"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= MAX_BODY:
+                    raise ValueError()
+                body = json.loads(self.rfile.read(length), object_pairs_hook=unique)
+            except (ValueError, UnicodeError, OSError):
+                self.send_json(400, {"error": "invalid request"})
+                return
+            try:
+                if not isinstance(body, dict):
+                    raise Rejected("object required")
+                if agent:
+                    identity = role[6:]
+                    result = queue.claim(identity) if self.path.endswith("/claim") else queue.verify_running(identity, body) if self.path.endswith("/verify") else queue.report(identity, body)
+                elif queue and body.get("action") in ("upgrade-schedule", "upgrade-cancel", "upgrade-review", "upgrade-interrupt"):
+                    operation = {"upgrade-schedule": queue.schedule, "upgrade-cancel": queue.cancel,
+                                 "upgrade-review": queue.review, "upgrade-interrupt": queue.interrupt}[body["action"]]
+                    result = operation(body)
+                else:
+                    result = controller.mutate(body)
+                self.send_json(200, result)
+            except (OSError, ValueError, TypeError, UnicodeError, subprocess.SubprocessError) as exc:
+                self.failure(exc)
     return Handler
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--socket", default="/run/n2n-central/control.sock")
     p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--token-file", required=True)
+    p.add_argument("--token-file", required=True, help="admin password file")
+    p.add_argument("--viewer-token-file")
+    p.add_argument("--origin", help="exact HTTPS proxy origin; default loopback")
+    p.add_argument("--server-config", help="enable managed authorization changes")
+    p.add_argument("--state-dir", help="enable audited mutations; private directory")
+    p.add_argument("--enrollment-server", help="public hostname:port for generated Edge configuration")
+    p.add_argument("--upgrade-agents", help="private host agent inventory JSON")
+    p.add_argument("--binary-dir", default="/usr/local/sbin")
     a = p.parse_args()
-    token = token_read(a.token_file)
+    if os.geteuid() == 0:
+        p.error("run as the dedicated Supernode service user, not root")
+    admin = token_read(a.token_file)
+    viewer = token_read(a.viewer_token_file) if a.viewer_token_file else None
+    if viewer and hmac.compare_digest(admin, viewer):
+        p.error("admin and viewer tokens must differ")
+    controller = Controller(a.socket, a.server_config, a.state_dir, a.binary_dir, a.enrollment_server)
+    if a.upgrade_agents and (not controller.state or not a.origin or not a.origin.startswith("https://")):
+        p.error("agent API requires private state directory and configured HTTPS origin")
+    queue = UpgradeQueue(controller, a.upgrade_agents) if a.upgrade_agents else None
+    origin = a.origin or "http://127.0.0.1:{}".format(a.port)
     class LocalServer(HTTPServer):
         def get_request(self):
             connection, address = super().get_request()
             connection.settimeout(5)
             return connection, address
-    with LocalServer(("127.0.0.1", a.port), handler(a.socket, token)) as server:
-        server.timeout = 5
+    with LocalServer(("127.0.0.1", a.port), handler(controller, admin, viewer, origin, queue)) as server:
         server.serve_forever()
 
 if __name__ == "__main__":

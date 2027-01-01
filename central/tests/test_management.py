@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Management tests, no real installation or production network."""
+import base64
+import http.client
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import HTTPServer
+from unittest import mock
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"management"))
+from control import Controller, edit, digest, Rejected, Uncertain
+from web import handler
+from upgrades import UpgradeQueue
+from upgrade_agent import Agent
+
+CONFIG = b"# comments stay\n[community:test]\nsubnet=192.0.2.0/24\n[edge:one]\ncommunity=test\nip=192.0.2.2\nkey=nca1.fake\nenabled=true\n"
+class Management(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.state = self.root/"state"
+        self.state.mkdir(mode=0o700)
+        self.edges = self.root/"edges.conf"
+        self.edges.write_bytes(CONFIG)
+        self.edges.chmod(0o600)
+        self.server = self.root/"server.conf"
+        self.server.write_text("edge-config={}\nserver-key-file={}/identity\n".format(self.edges,self.root))
+        self.server.chmod(0o600)
+        self.c=Controller("fake",self.server,self.state)
+        self.active=digest(CONFIG)
+        self.fail=False
+        self.uncertain=False
+        self.calls=[]
+        def call(cmd):
+            self.calls.append(cmd)
+            if cmd=="config-revision":
+                return self.active
+            if cmd=="reload":
+                if self.fail:
+                    raise Rejected("ERROR invalid candidate")
+                if self.uncertain:
+                    raise OSError("timeout")
+                self.active=digest(self.edges.read_bytes())
+            return "OK"
+        self.c.call=call
+        self.c.validate=mock.Mock()
+    def body(self,action="apply"):
+        return {"action":action,"confirm":True,"kind":"edge","id":"one","verb":"update",
+                "fields":{"health-optional":True},"revision":digest(CONFIG)}
+    def test_transaction(self):
+        self.assertIn("validated",self.c.mutate(self.body("preview"))["result"])
+        self.assertEqual(self.edges.read_bytes(),CONFIG)
+        self.c.mutate(self.body())
+        self.assertIn(b"health-optional=true",self.edges.read_bytes())
+        self.assertEqual(self.active,digest(self.edges.read_bytes()))
+        self.assertEqual((self.state/"previous-edges.conf").read_bytes(),CONFIG)
+        sanitized=self.c.read("configuration")
+        self.assertNotIn("nca1.fake",json.dumps(sanitized))
+        self.assertNotIn("nca1.fake",json.dumps(self.c.read("audit")))
+        with self.assertRaises(Rejected):
+            self.c.mutate(self.body())
+    def test_explicit_reject_rollback(self):
+        self.fail=True
+        with self.assertRaises(Rejected):
+            self.c.mutate(self.body())
+        self.assertEqual(self.edges.read_bytes(),CONFIG)
+        self.assertEqual(self.c.read("audit")[-1]["phase"],"rolled-back")
+    def test_unknown_reload_retains_candidate(self):
+        self.uncertain=True
+        with self.assertRaises(Uncertain):
+            self.c.mutate(self.body())
+        self.assertNotEqual(self.edges.read_bytes(),CONFIG)
+        with self.assertRaises(Rejected):
+            self.c.mutate(self.body())
+    def test_injections(self):
+        for kind,ident,fields in [("edge","one\n[edge:x]",{}),("edge","one",{"ip":"1.2.3.4\nkey=evil"}),
+                                  ("edge","one",{"key":"evil"}),("edge","one",{"enabled":"true"})]:
+            with self.assertRaises(Rejected):
+                edit(CONFIG,kind,ident,"update",fields)
+        candidate=edit(CONFIG,"edge","one","update",{"enabled":False,"planned-offline":"00:00-05:00"})
+        self.assertIn(b"enabled=false",candidate)
+        self.assertIn(b"# comments stay",candidate)
+        self.assertIn(b"key=nca1.fake",candidate)
+    def test_queue(self):
+        agents=self.root/"agents.json"
+        agents.write_text(json.dumps({"host-a":{"token":"a"*40,"edges":["one"],"arch":"amd64","kind":"deb"},
+                                      "host-b":{"token":"b"*40,"edges":["two"],"arch":"amd64","kind":"deb"}}))
+        agents.chmod(0o600)
+        q=UpgradeQueue(self.c,agents)
+        self.assertNotIn("a"*40,json.dumps(q.inventory()))
+        a=q.schedule({"host":"host-a","version":"v3.0-central.3-dev.3","confirm":True})
+        b=q.schedule({"host":"host-b","version":"v3.0-central.3-dev.3","confirm":True})
+        self.assertEqual(q.claim("host-a")["id"],a["id"])
+        self.assertIsNone(q.claim("host-b"))
+        with self.assertRaises(Rejected):
+            q.report("host-b",{"id":a["id"],"state":"verifying"})
+        for phase in ("verifying","installing","confirming"):
+            q.report("host-a",{"id":a["id"],"state":phase})
+        self.c.read=lambda key: [{"edge":"one","state":"online","version":"old"}]
+        with self.assertRaises(Rejected):
+            q.report("host-a",{"id":a["id"],"state":"succeeded"})
+        q.report("host-a",{"id":a["id"],"state":"rolled-back"})
+        self.assertIsNone(q.claim("host-b"))
+        q.review({"id":a["id"],"confirm":True})
+        self.assertEqual(q.claim("host-b")["id"],b["id"])
+    def test_queue_success(self):
+        agents=self.root/"agents.json"
+        agents.write_text(json.dumps({"h":{"token":"x"*40,"edges":["one"],"arch":"amd64","kind":"deb"}}))
+        agents.chmod(0o600)
+        q=UpgradeQueue(self.c,agents)
+        a=q.schedule({"host":"h","version":"v3.0-central.3-dev.3","confirm":True})
+        q.claim("h")
+        for phase in ("verifying","installing","confirming"):
+            q.report("h",{"id":a["id"],"state":phase})
+        self.c.read=lambda key: [{"edge":"one","state":"online","version":a["version"]}]
+        self.assertEqual(q.verify_running("h",{"id":a["id"]}),{"confirmed":True})
+        for _ in range(2):
+            self.assertEqual(q.report("h",{"id":a["id"],"state":"succeeded"})["state"],"succeeded")
+    def test_http_roles_csrf(self):
+        # Real loopback HTTP socket, fake local management transport.
+        try:
+            server=HTTPServer(("127.0.0.1",0),handler(self.c,b"a"*40,b"b"*40,"http://test"))
+        except OSError as exc:
+            self.skipTest("loopback HTTP sockets unavailable: "+str(exc))
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        def request(role,method,path,body=None,csrf=None,origin=None):
+            h={"Host":"test"}
+            if role:
+                h["Authorization"]="Basic "+base64.b64encode((role+":"+("a" if role=="admin" else "b")*40).encode()).decode()
+            if body is not None:
+                h["Content-Type"]="application/json"
+            if csrf:
+                h["X-Central-CSRF"]=csrf
+            if origin:
+                h["Origin"]=origin
+            with_close=http.client.HTTPConnection("127.0.0.1",server.server_port,timeout=5)
+            try:
+                with_close.request(method,path,json.dumps(body) if body is not None else None,h)
+                res=with_close.getresponse()
+                return res.status,json.loads(res.read())
+            finally:
+                with_close.close()
+        status,session=request("admin","GET","/api/session")
+        self.assertEqual(status,200)
+        csrf=session["csrf"]
+        self.assertEqual(request(None,"GET","/api/session")[0],401)
+        self.assertEqual(request("viewer","POST","/api/operation",self.body(),csrf,"http://test")[0],403)
+        self.assertEqual(request("admin","POST","/api/operation",self.body(),csrf,"http://other")[0],403)
+        self.assertEqual(request("admin","POST","/api/operation",self.body(),None,"http://test")[0],403)
+        self.assertEqual(request("admin","POST","/api/operation",self.body(),csrf,"http://test")[0],200)
+
+if __name__=="__main__":
+    unittest.main()

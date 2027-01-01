@@ -106,7 +106,7 @@ typedef struct {
 } edge_p2p;
 typedef struct {
     int tap,assigned,udp,tap_failed;
-    const char *interface;
+    const char *interface,*p2p_bind;
     central_assignment assignment;
     uint64_t ping,last_pong;
     unsigned samples,losses,consecutive;int pending;
@@ -127,7 +127,7 @@ static int p2p_edge_hello(edge_state *e,const uint8_t *v) {
     uint64_t id=p2p_get64(v);unsigned port=((unsigned)v[8]<<8)|v[9];
     if(!id||!port)return 0;
     if(p->hello)return id==p->reg_id&&port==ntohs(p->server.sin_port)&&!CRYPTO_memcmp(p->reg_key,v+10,32);
-    p->fd=p2p_socket("0.0.0.0",0);
+    p->fd=p2p_socket(e->p2p_bind?e->p2p_bind:"0.0.0.0",0);
     if(p->fd<0)return 1; /* Optional acceleration; relay remains available. */
     p->reg_id=id;p->server.sin_port=htons((uint16_t)port);memcpy(p->reg_key,v+10,32);
     p->hello=1;return 1;
@@ -324,7 +324,7 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered,edge_state *pe
     struct sockaddr_in peer={0};
     const central_tls_policy *policy=udp?&cfg->udp:&cfg->tcp;
     int fd=connect_peer(&cfg->config,udp,&peer),r,read_wait=POLLIN,write_wait=0;
-    SSL *ssl=NULL;edge_state e={0}; e.tap=persistent->tap; e.assignment=persistent->assignment; e.udp=udp; e.interface=cfg->config.interface;
+    SSL *ssl=NULL;edge_state e={0}; e.tap=persistent->tap; e.assignment=persistent->assignment; e.udp=udp; e.interface=cfg->config.interface;e.p2p_bind=cfg->config.p2p_bind;
     uint8_t rx[CENTRAL_WIRE_MAX+1],tx[CENTRAL_WIRE_MAX],frame[CENTRAL_WIRE_PAYLOAD+1],kind=0;
     central_wire_stream stream={0};central_tx_queue queue={0};size_t txlen=0;
     recovery probe={0}; probe.fd=-1;uint64_t next_probe=now_sec()+120;
@@ -380,7 +380,18 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered,edge_state *pe
             p[0].events|=POLLOUT;p[1].events=0;
         }
         if(e.assigned&&(!last_version||t-last_version>=30)&&queue.cn<CENTRAL_CONTROL_SLOTS){
-            const uint8_t ver[8]={'N','2','V',3,0,3,2,0};
+            #if defined(__x86_64__)
+            const uint8_t platform=1;
+#elif defined(__aarch64__)
+            const uint8_t platform=2;
+#elif defined(__arm__)
+            const uint8_t platform=3;
+#elif defined(__i386__)
+            const uint8_t platform=4;
+#else
+            const uint8_t platform=0;
+#endif
+            const uint8_t ver[8]={'N','2','V',3,0,3,3,platform};
             last_version=t;txlen=central_wire_encode(CENTRAL_MSG_PING,ver,8,tx,sizeof(tx));
             if(tx_push(&queue,tx,txlen,NULL))p[0].events|=POLLOUT;
         }

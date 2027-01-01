@@ -1,0 +1,21 @@
+[Unit]
+Description=n2n Central optional Web management
+After=n2n-central-supernode.service
+
+[Service]
+Type=simple
+User=n2n-central
+Group=n2n-central
+UMask=0077
+ExecStart=/usr/bin/python3 /usr/local/lib/n2n-central/management/web.py --token-file /var/lib/n2n-central/management/admin.token --viewer-token-file /var/lib/n2n-central/management/viewer.token --state-dir /var/lib/n2n-central/management --server-config /etc/n2n-central/supernode.conf --enrollment-server vpn.example.invalid:57654
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+ReadOnlyDirectories=/
+ReadWriteDirectories=/var/lib/n2n-central
+
+[Install]
+WantedBy=multi-user.target

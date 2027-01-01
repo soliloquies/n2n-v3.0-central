@@ -1,0 +1,138 @@
+# Optional Central management — development candidate
+
+Python >= 3.6, standard library only; OpenSSL CLI needed by the optional
+upgrade agent. No database, no new dependency in Edge/Supernode. Keep the
+management process disabled until explicitly configured. All examples need
+site-specific review. No secrets are distributed in this bundle.
+
+## Management UI
+
+Run as the existing unprivileged `n2n-central` service account. It shares
+the Supernode control socket and trust boundary; this is not a separate
+restricted IPC identity. Do not make the socket world-readable. The
+default loopback origin is http://127.0.0.1:8765. View-only mode requires
+only the admin token file and socket; write actions require a private
+state directory, and config editing additionally requires --server-config.
+
+For an existing installation, back up config and identity first. To enable
+editing, move a **copy** of edges.conf to a directory owned by n2n-central
+(mode 0700), e.g. /var/lib/n2n-central/managed; file mode 0600 and ownership
+n2n-central. Set the absolute edge-config path in supernode.conf and restart
+the Supernode during a maintenance window. The server config must be
+readable by the service account under the same private-file rules (owner
+n2n-central, mode 0600); the identity remains private. Never change key
+material during migration. Check `n2n-central-supernode --config
+/etc/n2n-central/supernode.conf --check-config` as the service account first.
+Do not edit the authorization file with other tools concurrently.
+
+Install source files from this bundle in a root-owned, non-writable
+directory:
+
+```sh
+sudo install -d -m 755 /usr/local/lib/n2n-central/management
+sudo install -m 644 ./*.py ./dashboard.html /usr/local/lib/n2n-central/management/
+sudo install -d -m 700 -o n2n-central -g n2n-central /var/lib/n2n-central/management
+sudo -u n2n-central sh -c 'umask 077; set -C; openssl rand -hex 32 > /var/lib/n2n-central/management/admin.token; openssl rand -hex 32 > /var/lib/n2n-central/management/viewer.token'
+```
+
+Copy the Web service example to /etc/systemd/system/n2n-central-web.service,
+customize the enrollment endpoint, arguments and paths, then daemon-reload
+and start it manually. Use Basic username admin or viewer with the respective
+token. For remote use, configure --origin https://your-management-host (no
+trailing slash) and place behind an authenticated TLS proxy preserving Host
+and Origin. Restrict network access, enforce request rate limits and timeouts
+at the proxy. Do not record Authorization or response bodies. For local
+testing use loopback or an SSH tunnel, preserving the configured origin.
+
+### Operations
+
+- Configuration preview checks the complete candidate with the actual C
+  parser, including signed grants. Apply requires the same disk/running SHA256
+  revision and explicit consent. A private previous file is kept in state.
+  A confirmed rejection restores disk; ambiguous responses retain the
+  candidate for manual inspection rather than potentially undoing an active
+  change. Audit is bounded; archive locally when full.
+- Create and rotate display the private Edge enrollment configuration once;
+  download it securely. These are reusable node-specific credentials, not
+  short-lived tokens. Rotation immediately invalidates the old credential
+  on reload; an interrupted/lost response may require another rotation.
+- Routes are assigned via Edge allowed-subnets; Linux routing remains
+  operator-managed. ACL test is an IPv4 authorization simulation, not a
+  packet transmission or reachability test.
+- Viewer credentials cannot read configuration/audit or write operations.
+  Admin is one shared role, not individual human identity. Agent audit
+  entries identify the host. The audit is local and not tamper-proof.
+
+## Opt-in host upgrade agent
+
+Use HTTPS only. Host inventory is a private JSON file (mode 0600, owned by
+the Web service user). Configure Web with --upgrade-agents PATH and HTTPS
+--origin. For example:
+
+```json
+{
+  "edge-host-1": {
+    "token": "REPLACE_WITH_A_UNIQUE_RANDOM_32_BYTE_TOKEN",
+    "edges": ["customer01"],
+    "arch": "amd64",
+    "kind": "deb"
+  }
+}
+```
+
+On each separate Edge host, install the same root-owned scripts. Create
+/var/lib/n2n-central-upgrade as root, mode 0700. Create a root-owned mode
+0600 /etc/n2n-central/upgrade-agent.json:
+
+```json
+{
+  "host": "edge-host-1",
+  "origin": "https://management.example.invalid",
+  "token": "REPLACE_WITH_HOST_TOKEN",
+  "kind": "deb",
+  "arch": "amd64",
+  "edge_units": ["n2n-central-edge@customer01.service"],
+  "public_key": "/root/central-releases/trusted.pem",
+  "approved_releases": {
+    "v3.0-central.3-dev.2": {
+      "manifest": "/root/central-releases/previous.json",
+      "signature": "/root/central-releases/previous.sig",
+      "package": "/root/central-releases/previous.deb",
+      "package_version": "REPLACE_WITH_EXACT_NATIVE_VERSION"
+    },
+    "v3.0-central.3-dev.3": {
+      "manifest": "/root/central-releases/target.json",
+      "signature": "/root/central-releases/target.sig",
+      "package": "/root/central-releases/target.deb",
+      "package_version": "REPLACE_WITH_EXACT_NATIVE_VERSION"
+    }
+  }
+}
+```
+
+Manifest format is documented by verify_upgrade.py: exact bytes signed by a
+locally trusted key (OpenSSL SHA256 detached signature), version, arch, kind,
+filename, size, sha256, expires. Both old and target packages must be approved
+locally, and metadata must match. Protect all files and parent directories
+from non-root modification. No GitHub downloader or signing service is
+included. This agent may run package scripts as root, so sign and approve only
+trusted builds. Host inventory must match all active Edge units. Supernode
+hosts are explicitly refused.
+
+The optional service/timer examples are NOT installed or enabled automatically.
+First use a disposable host to validate manual claim with --execute, rollback,
+and recovery. Only after acceptance enable polling via the timer. The queue is
+one active job globally; failed/rolled-back/interrupted jobs block other claims
+until operator review. All expected Edges must report target version and online
+before success. This is control-plane confirmation, not end-to-end reachability.
+A crash mid-install leaves a journal requiring manual inspection; do not clear
+the journal or mark a live job interrupted unless the agent is stopped and the
+package/service state has been independently checked.
+
+## Release gates
+
+Full multi-WAN traversal, separate restricted management socket identity,
+individual user accounts, audit rotation, package distribution/signing service,
+browser visual acceptance, real DEB/RPM upgrade and rollback, CentOS 7 and
+long-run real network tests remain pending. Do not deploy to production solely
+on passing unit tests.

@@ -88,7 +88,7 @@ static const char *const server_fields[]={
     "allow-edge-to-edge","allow-ipv6","single-session","session-timeout",
     "management-transport","log-level","history-days","allow-p2p","p2p-port"
 };
-static const char *const edge_fields[]={"server","key","transport","interface"};
+static const char *const edge_fields[]={"server","key","transport","interface","p2p-bind"};
 
 static int server_field(central_server_config *s,size_t i,const char *v) {
     switch(i) {
@@ -136,6 +136,7 @@ static int edge_field(central_edge_config *e,size_t i,const char *v) {
         else return 0;
         return 1;
     case 3:return interface_valid(v)&&copy_printable(e->interface,sizeof(e->interface),v,0);
+    case 4:return ipv4(v)&&copy_printable(e->p2p_bind,sizeof(e->p2p_bind),v,0);
     default:return 0;
     }
 }
@@ -203,6 +204,7 @@ int central_edge_config_parse(const char *data,size_t len,central_edge_config *o
     int ok;
     if(!out) return 0;
     memcpy(e.interface,"n2nc0",sizeof("n2nc0"));
+    memcpy(e.p2p_bind,"0.0.0.0",sizeof("0.0.0.0"));
     ok=parse(data,len,NULL,&e,line,reason);
     if(ok) *out=e;
     central_secret_clear(&e,sizeof(e));return ok;

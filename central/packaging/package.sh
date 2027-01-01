@@ -72,4 +72,8 @@ RPM
 # Assembly only; prevent RPM strip/debug hooks from changing audited bytes.
 rpmbuild -bb --define "_topdir $top" --define '__os_install_post %{nil}' --define 'debug_package %{nil}' --define '_binary_payload w9.gzdio' "$top/SPECS/central.spec"
 cp "$top"/RPMS/x86_64/*.rpm "$out/"
+# Optional management source bundle: no automatic service installation.
+mkdir -p "$work/management"
+cp "$here/../management/"{*.py,dashboard.html,README.md,*.example} "$work/management/"
+tar -C "$work" -czf "$out/n2n-central-management-3.0.3-dev.$run.tar.gz" management
 (cd "$out" && sha256sum *.rpm *.deb *.tar.gz > SHA256SUMS)
