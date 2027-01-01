@@ -10,7 +10,13 @@ site-specific review. No secrets are distributed in this bundle.
 Run as the existing unprivileged `n2n-central` service account. It shares
 the Supernode control socket and trust boundary; this is not a separate
 restricted IPC identity. Do not make the socket world-readable. The
-default loopback origin is http://127.0.0.1:8765. View-only mode requires
+default loopback origin is http://127.0.0.1:8765. To listen on a specific
+management IPv4 interface, add `--bind 192.0.2.10 --origin https://management.example.invalid`
+to the service arguments (replace both examples). For a direct HTTP browser
+test use an explicit origin such as `--origin http://192.0.2.10:8765`. HTTP
+carries Basic credentials in plaintext; do not expose the backend publicly.
+Use a firewall and TLS proxy or trusted encrypted tunnel. Wildcard bind is
+not supported. View-only mode requires
 only the admin token file and socket; write actions require a private
 state directory, and config editing additionally requires --server-config.
 
@@ -32,11 +38,12 @@ directory:
 sudo install -d -m 755 /usr/local/lib/n2n-central/management
 sudo install -m 644 ./*.py ./dashboard.html /usr/local/lib/n2n-central/management/
 sudo install -d -m 700 -o n2n-central -g n2n-central /var/lib/n2n-central/management
-sudo -u n2n-central sh -c 'umask 077; set -C; openssl rand -hex 32 > /var/lib/n2n-central/management/admin.token; openssl rand -hex 32 > /var/lib/n2n-central/management/viewer.token'
+sudo -u n2n-central sh -c 'umask 077; set -C; python3 -c "import secrets; print(secrets.token_hex(32))" > /var/lib/n2n-central/management/admin.token; python3 -c "import secrets; print(secrets.token_hex(32))" > /var/lib/n2n-central/management/viewer.token'
 ```
 
 Copy the Web service example to /etc/systemd/system/n2n-central-web.service,
-customize the enrollment endpoint, arguments and paths, then daemon-reload
+customize the enrollment endpoint, arguments and paths (including the absolute
+Python executable path, especially on CentOS 7), then daemon-reload
 and start it manually. Use Basic username admin or viewer with the respective
 token. For remote use, configure --origin https://your-management-host (no
 trailing slash) and place behind an authenticated TLS proxy preserving Host

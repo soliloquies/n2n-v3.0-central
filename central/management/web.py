@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Optional loopback Central management, with explicit admin/viewer roles."""
+"""Optional Central management (loopback by default), with explicit admin/viewer roles."""
 import argparse
 import base64
 import binascii
 import hmac
+import ipaddress
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 import secrets
 import stat
 import subprocess
+import sys
 import time
 from urllib.parse import urlsplit, parse_qs
 
@@ -174,19 +176,33 @@ def handler(controller, admin, viewer, origin, queue=None):
                 self.failure(exc)
     return Handler
 
+def bind_address(value):
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a literal IPv4 interface address")
+    if address.is_unspecified or address.is_multicast or int(address) == 0xffffffff:
+        raise argparse.ArgumentTypeError("use a specific unicast interface address, not a wildcard")
+    return str(address)
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--socket", default="/run/n2n-central/control.sock")
+    p.add_argument("--bind", type=bind_address, default="127.0.0.1", help="IPv4 listen address (default loopback)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--token-file", required=True, help="admin password file")
     p.add_argument("--viewer-token-file")
-    p.add_argument("--origin", help="exact HTTPS proxy origin; default loopback")
+    p.add_argument("--origin", help="exact browser origin; required for non-loopback bind")
     p.add_argument("--server-config", help="enable managed authorization changes")
     p.add_argument("--state-dir", help="enable audited mutations; private directory")
     p.add_argument("--enrollment-server", help="public hostname:port for generated Edge configuration")
     p.add_argument("--upgrade-agents", help="private host agent inventory JSON")
     p.add_argument("--binary-dir", default="/usr/local/sbin")
     a = p.parse_args()
+    if not ipaddress.IPv4Address(a.bind).is_loopback and not a.origin:
+        p.error("non-loopback bind requires explicit --origin; restrict access to a trusted network or TLS proxy")
+    if not ipaddress.IPv4Address(a.bind).is_loopback:
+        print("WARNING: Web listener uses plaintext HTTP; restrict interface/port to trusted clients or a TLS proxy.", file=sys.stderr)
     if os.geteuid() == 0:
         p.error("run as the dedicated Supernode service user, not root")
     admin = token_read(a.token_file)
@@ -197,13 +213,13 @@ def main():
     if a.upgrade_agents and (not controller.state or not a.origin or not a.origin.startswith("https://")):
         p.error("agent API requires private state directory and configured HTTPS origin")
     queue = UpgradeQueue(controller, a.upgrade_agents) if a.upgrade_agents else None
-    origin = a.origin or "http://127.0.0.1:{}".format(a.port)
+    origin = a.origin or "http://{}:{}".format(a.bind, a.port)
     class LocalServer(HTTPServer):
         def get_request(self):
             connection, address = super().get_request()
             connection.settimeout(5)
             return connection, address
-    with LocalServer(("127.0.0.1", a.port), handler(controller, admin, viewer, origin, queue)) as server:
+    with LocalServer((a.bind, a.port), handler(controller, admin, viewer, origin, queue)) as server:
         server.serve_forever()
 
 if __name__ == "__main__":

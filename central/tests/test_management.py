@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Management tests, no real installation or production network."""
+import argparse
 import base64
 import http.client
 import json
@@ -15,11 +16,19 @@ from unittest import mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"management"))
 from control import Controller, edit, digest, Rejected, Uncertain
-from web import handler
+from web import handler, bind_address
 from upgrades import UpgradeQueue
 from upgrade_agent import Agent
 
 CONFIG = b"# comments stay\n[community:test]\nsubnet=192.0.2.0/24\n[edge:one]\ncommunity=test\nip=192.0.2.2\nkey=nca1.fake\nenabled=true\n"
+class BindValidation(unittest.TestCase):
+    def test_specific_ipv4_only(self):
+        self.assertEqual(bind_address("192.0.2.10"), "192.0.2.10")
+        self.assertEqual(bind_address("127.0.0.1"), "127.0.0.1")
+        for value in ("0.0.0.0", "255.255.255.255", "224.0.0.1", "localhost", "::1"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                bind_address(value)
+
 class Management(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
