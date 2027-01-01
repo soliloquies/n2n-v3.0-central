@@ -153,3 +153,10 @@
 **观察 → 核心稳定性/精准 Reload → Multi-WAN NAT Traversal → 版本与 Health → 触发升级 → Web UI → 统一验收。**
 
 核心、升级和 Web 管理职责独立，具体二进制/软件包命名、协议扩展字段、存储实现、默认阈值、版本号属于候选设计，立项时冻结。Web UI 和自动升级不是核心通信的强制依赖。本次仅同步需求交接文档，不变更代码、配置、现网、任务或发布状态。
+
+## 10. 2027-01-01 — Stage 1–5 开发检查点
+
+维护者已明确要求启动 Stage 1–5 开发。本轮集成开发候选为
+`v3.0-central.3-dev.2`，实现和未完成项见
+[Stage 1–5 implementation checkpoint](docs/stage-1-5-development.md)。
+此检查点不代表 Stage 1–5 已完整验收；保持现网和发布状态不变。

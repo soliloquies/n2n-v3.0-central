@@ -13,7 +13,7 @@ static int valid_size(central_msg_type type,size_t n) {
     case CENTRAL_MSG_ERROR:return n==1;
     case CENTRAL_MSG_P2P_HELLO:return n==42;
     case CENTRAL_MSG_P2P_GRANT:return n==96;
-    case CENTRAL_MSG_P2P_STATUS:return n==9;
+    case CENTRAL_MSG_P2P_STATUS:return n==9||n==41;
     default:return 0;
     }
 }

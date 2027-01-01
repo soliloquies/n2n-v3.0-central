@@ -117,7 +117,7 @@ central_authz *central_authz_parse(const char *data, size_t length,
     central_authz *a = NULL;
     size_t pos = 0, line_no = 0, i, j, idx = 0;
     unsigned char cf[CENTRAL_MAX_COMMUNITIES] = {0};
-    unsigned char ef[CENTRAL_MAX_EDGES] = {0};
+    unsigned short ef[CENTRAL_MAX_EDGES] = {0};
     unsigned char pf[CENTRAL_MAX_POLICIES] = {0};
     char line[CENTRAL_KEY_MAX + 128u] = {0};
     const char *err = "invalid configuration";
@@ -232,9 +232,12 @@ central_authz *central_authz_parse(const char *data, size_t length,
             else if (!strcmp(s,"allowed-subnets")) bit=32;
             else if (!strcmp(s,"planned-offline")) bit=64;
             else if (!strcmp(s,"allow-p2p")) bit=128;
+            else if (!strcmp(s,"health-optional")) bit=256;
+            else if (!strcmp(s,"maintenance-until")) bit=512;
+            else if (!strcmp(s,"planned-timezone")) bit=1024;
             else FAIL("unknown edge field");
             if (ef[idx] & bit) FAIL("duplicate edge field");
-            ef[idx] |= (unsigned char)bit;
+            ef[idx] |= (unsigned short)bit;
             if (bit == 1) {
                 if (!valid_name(v)) FAIL("invalid community reference");
                 memcpy(e->community_name,v,strlen(v)+1u);
@@ -252,6 +255,21 @@ central_authz *central_authz_parse(const char *data, size_t length,
             } else if(bit==128) {
                 if(!strcmp(v,"true"))e->allow_p2p=1;
                 else if(strcmp(v,"false"))FAIL("invalid P2P setting");
+            } else if(bit==256) {
+                if(!strcmp(v,"true"))e->health_optional=1;
+                else if(strcmp(v,"false"))FAIL("invalid health policy");
+            } else if(bit==512) {
+                uint64_t stamp=0;const char *q=v;
+                if(!*q)FAIL("invalid maintenance deadline");
+                for(;*q;q++){
+                    if(*q<'0'||*q>'9'||stamp>UINT64_C(410244480))FAIL("invalid maintenance deadline");
+                    stamp=stamp*10u+(unsigned)(*q-'0');
+                }
+                if(stamp>UINT64_C(4102444800))FAIL("invalid maintenance deadline");
+                e->maintenance_until=stamp;
+            } else if(bit==1024) {
+                if(!strcmp(v,"UTC"))e->planned_utc=1;
+                else if(strcmp(v,"local"))FAIL("invalid planned timezone");
             } else if(bit==64) {
                 unsigned h,m,h2,m2;
                 if(strlen(v)!=11||v[2]!=':'||v[5]!='-'||v[8]!=':')FAIL("invalid planned window");
@@ -347,18 +365,40 @@ int central_authz_unchanged(const central_authz *old, size_t oi,
     const central_community *ac, *bc;
     if (!old || !next || oi >= old->edge_count || ni >= next->edge_count) return 0;
     if(strcmp(old->edges[oi].id,next->edges[ni].id))return 0;
-    /* A route/ACL policy change invalidates queued decisions, including
-     * partially transmitted records. Conservatively revoke all sessions. */
-    if(old->routing.route_count!=next->routing.route_count||old->routing.policy_count!=next->routing.policy_count||
-       memcmp(old->routing.routes,next->routing.routes,old->routing.route_count*sizeof(central_route)))return 0;
-    for(size_t k=0;k<old->routing.route_count;k++)
-        if(strcmp(old->edges[old->routing.routes[k].owner].id,next->edges[next->routing.routes[k].owner].id))return 0;
-    for(size_t k=0;k<old->routing.policy_count;k++)
-        if(memcmp(&old->routing.policies[k],&next->routing.policies[k],offsetof(central_acl,hits)))return 0;
     a = &old->bindings[oi]; b = &next->bindings[ni];
     if (!a->enabled || !b->enabled || a->community == 0 || b->community == 0 ||
         a->community > old->community_count || b->community > next->community_count) return 0;
     ac = &old->communities[a->community-1]; bc = &next->communities[b->community-1];
+    /* Compare only policies and routed ownership in this community. Stable
+     * names, not snapshot indexes, identify owners across reloads. */
+    /* Linear comparison, conservatively invalidate reordered rules within
+     * the same community instead of quadratic matching during reload. */
+    size_t ri=0,rj=0;
+    for(;;){
+        while(ri<old->routing.route_count&&old->bindings[old->routing.routes[ri].owner].community!=a->community)ri++;
+        while(rj<next->routing.route_count&&next->bindings[next->routing.routes[rj].owner].community!=b->community)rj++;
+        if(ri==old->routing.route_count||rj==next->routing.route_count){
+            if(ri!=old->routing.route_count||rj!=next->routing.route_count)return 0;
+            break;
+        }
+        const central_route *r=&old->routing.routes[ri++],*q=&next->routing.routes[rj++];
+        if(strcmp(old->edges[r->owner].id,next->edges[q->owner].id)||
+           r->cidr.prefix!=q->cidr.prefix||memcmp(r->cidr.network,q->cidr.network,4))return 0;
+    }
+    ri=rj=0;
+    for(;;){
+        while(ri<old->routing.policy_count&&old->routing.policies[ri].community!=a->community)ri++;
+        while(rj<next->routing.policy_count&&next->routing.policies[rj].community!=b->community)rj++;
+        if(ri==old->routing.policy_count||rj==next->routing.policy_count){
+            if(ri!=old->routing.policy_count||rj!=next->routing.policy_count)return 0;
+            break;
+        }
+        const central_acl *r=&old->routing.policies[ri++],*q=&next->routing.policies[rj++];
+        if(strcmp(r->id,q->id)||r->priority!=q->priority||r->allow!=q->allow||
+           strcmp(r->src_edge,q->src_edge)||strcmp(r->dst_edge,q->dst_edge)||
+           r->src.prefix!=q->src.prefix||r->dst.prefix!=q->dst.prefix||
+           memcmp(r->src.network,q->src.network,4)||memcmp(r->dst.network,q->dst.network,4))return 0;
+    }
     return !strcmp(old->edges[oi].id,next->edges[ni].id) &&
            !strcmp(old->edges[oi].enrollment_key,next->edges[ni].enrollment_key) &&
            !strcmp(ac->name,bc->name) && ac->prefix == bc->prefix &&

@@ -1,0 +1,114 @@
+# Stage 1–5 implementation checkpoint
+
+Version: **v3.0-central.3-dev.2 (development candidate, not a release)**.
+This is a partial integrated implementation against the main baseline and
+HANDOFF.md. It does not mark the five stages accepted. No production configuration,
+deployment, package install, or automatic upgrade is authorized by this change.
+
+## Implemented and available for review
+
+| Stage | Implementation in this branch | Remaining gates |
+| --- | --- | --- |
+| 1 | Community-scoped ACL/route authorization comparison; validated non-mutating reload preview; targeted reconnect; loopback pair scope; recent queue-drop health; direct probe and data counters; bounded reconnect backoff | Fine-grained rule diff, precise P2P revocation, data and control drop windows, long-run AUTO hysteresis and loss validation |
+| 2 | Explicit v2 capability; session-bound MAC-protected, same-size UDP reachability challenge and response; single active server-observed endpoint can be revalidated after IP/port change; mixed v1/v2 pair support; diagnostics | Multiple concurrent candidates, explicit interface binds, peer-reflexive roaming, NAT classification, candidate scoring and multi-WAN field tests |
+| 3 | Authenticated self-reported software version, UNKNOWN for legacy peers; optional/maintenance/scheduled health policies; UTC schedule option; historical sample exemption and raw coverage | Version OS/architecture and upgrade capability, richer policy/audit, event attribution and effective reconnect analytics, IANA timezone support |
+| 4 | Local offline detached-signature + hash/size/version/platform manifest verification and private staging; regression tests | Package metadata inspection, authenticated task dispatch, host grouping, installation, rollback, systemd/DEB/RPM test, audit, canary and automatic upgrade |
+| 5 | Optional loopback-only read-only dashboard with authenticated fixed management query allowlist | Dedicated unprivileged management IPC role, CSRF-protected writing operations, granular roles/audit, node/ACL editing, enrollment, upgrade UI, packaging and real browser acceptance |
+
+## CLI
+
+```sh
+n2n-central-ctl reload --check
+n2n-central-ctl reload --diff
+n2n-central-ctl reconnect EDGE_ID
+n2n-central-ctl reconnect --community COMMUNITY
+n2n-central-ctl list --wide
+n2n-central-ctl list --json
+n2n-central-ctl p2p --wide
+n2n-central-ctl p2p candidates
+n2n-central-ctl paths --wide
+n2n-central-ctl paths --json
+```
+
+Reload preview outputs counts of retained authorizations, changed/removed and
+added edges; it is neither an exact session impact simulation nor an approval
+token. An actual reload re-parses the files. Listener/identity changes need
+restart. Reordered rules/routes conservatively invalidate the relevant
+community. Scheduled/optional policy-only edits retain authorization.
+P2P leases already issued may remain usable until expiry (15 seconds); strict
+immediate revocation requires Relay-only. Loopback-only pairs are allowed only
+when both observations are loopback on the same rendezvous host; mixed scopes
+fall back to Relay. New Edge / old server retains Relay and does not try the
+legacy direct extension; old Edge / new server uses the old same-IP registration.
+
+P2P v2 validates the actual UDP source before activation; control IP equality
+is not needed for v2. The challenge expires after five seconds; a session has
+one pending candidate, at most one challenge per second, authenticated monotonic
+registration sequence, and independent grant keys. The old path is not
+silently migrated from an incoming data packet. A valid new endpoint requires
+a new grant and normal authenticated peer probes. NAT classification remains
+UNKNOWN. Pair metrics are self-reported and scoped to the pair/generation:
+direct TX means UDP send accepted by local OS, RX means validated frame written
+to TAP; probe TX/RX are counts, not RTT or a loss measurement. A missing report
+is null/N/A. Recent congestion health uses a provisional 300-second last-drop
+window, not a measured drop-rate threshold. Cumulative counters remain.
+
+Health config optional fields within an Edge section:
+
+```ini
+health-optional=true
+maintenance-until=1893456000
+planned-offline=00:30-05:30
+planned-timezone=UTC
+```
+
+All fields optional; scheduled time defaults to server local for compatibility.
+Maintenance deadline is UTC Unix seconds; zero disables. Optional and active
+maintenance are excluded from instantaneous required count, never from raw
+online/offline or authorization. Historical samples include exemption separately
+and old sample format remains readable. Historical reconnect events retain
+legacy categories (not yet adjusted for exemption). All exempt yields UNKNOWN,
+not HEALTHY. Version is self-reported, not attested; raw list format unchanged.
+
+Collector v1.0.2 adds a typed one-time live diagnostics JSON, including hashed
+Edge/community IDs, path/grant and health fields. Existing monitor/journal
+exports retain their prior privacy limitations (including virtual IPs and stable
+unkeyed hashes). Review and redact manually before sharing, never commit field
+logs. Not a continuous sampler; do not compare cumulative counters across restart.
+
+## Optional components
+
+`central/management/verify_upgrade.py` requires a locally trusted public key,
+detached OpenSSL SHA256 signature over the exact JSON document, explicitly
+approved version, arch and package type, and a private staging directory.
+Manifest fields: version, arch, kind, filename, size, sha256, expires (UTC Unix
+seconds). Only staged immutable-by-convention bytes are produced. There is no
+installer, downloader, remote shell, task dispatcher or auto-upgrade. Package
+internal metadata and package-manager signatures still need independent checks.
+Local administrator must protect the trust anchor and staging path ancestry.
+
+`central/management/web.py` is a Python 3 optional read-only demonstration
+using the existing local socket and HTTP Basic authentication with a private
+random token file. Bind fixed to 127.0.0.1. The service owner must already have
+local socket access; do not loosen the socket permissions or expose the service
+publicly. TLS reverse proxy, separate least-privilege management role, rate
+limits and production security review remain required. UI is a compact
+Slate-inspired implementation, not a complete reproduction of the frozen
+prototype. No write actions or secrets displayed. No dependencies on the
+management service are added to C core.
+
+## Verification
+
+GCC C99 -Wall -Wextra -Werror -pedantic builds of core executables and test
+programs; authorization, config, guard, routing, wire, TLS/DTLS, P2P crypto,
+P2P Edge UDP with TAP surrogate, startup, keygen, history tests locally passed.
+Synthetic signed-manifest verification tests passed (valid signature, wrong
+platform, altered package/manifest and expired manifest). The execution
+environment has no CMake binary and disallows AF_UNIX SOCK_SEQPACKET creation
+(EPERM), so full live management/socket tests cannot start here. The CI suite
+must exercise those plus the updated mixed-v2/v1 test with different control
+and rendezvous source addresses. Real TAP, Debian/CentOS packages, browser
+acceptance, production-like NAT and at least 72-hour soak are not verified.
+
+Keep this as a development branch/PR until CI and remaining requirements
+are closed. Do not merge or publish as a final five-stage implementation.

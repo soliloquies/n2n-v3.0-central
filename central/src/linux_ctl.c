@@ -2,9 +2,9 @@
 #include "linux_history.h"
 typedef struct {
     char id[64],community[64],proto[8];
-    long long last,covered,online,expected,expected_online,planned_time,offline_start,recovery_total,recovery_max;
+    long long last,covered,online,expected,expected_online,planned_time,exempt_time,offline_start,recovery_total,recovery_max;
     unsigned recovered,reconnects,planned_reconnects,switches;
-    int prev_online,prev_planned,local;
+    int prev_online,prev_planned,prev_exempt,local;
     unsigned long long age,rx,tx;
 } hist_edge;
 typedef struct { long long t;char kind[32],id[64],community[64],proto[8],reason[64];
@@ -75,7 +75,7 @@ static int historical(const char *path,int events,int argc,char **argv) {
         char line[HISTORY_ROW];
         while(fgets(line,sizeof(line),in)){
             long long t;char type,id[64],comm[64],proto[8],kind[32],reason[64];
-            unsigned long long generation,age,rx,tx,rb,tb,viol;int online,planned,is_local;
+            unsigned long long generation,age,rx,tx,rb,tb,viol;int online,planned,is_local,exempt=0;
             if(sscanf(line,"%lld %c",&t,&type)!=2||t<from-120||t>now)continue;
             if(type=='E'){
                 if(sscanf(line,"%lld E %31s %63s %63s %7s %llu %d %63s",&t,kind,id,comm,proto,&generation,&planned,reason)!=8||
@@ -89,8 +89,9 @@ static int historical(const char *path,int events,int argc,char **argv) {
                     if(!strcmp(kind,"switch"))r->switches++;
                 }
             }else if(type=='S'&&!events) {
-                if(sscanf(line,"%lld S %63s %63s %d %d %7s %llu %llu %llu %llu %llu %llu %llu %d",
-                    &t,id,comm,&online,&planned,proto,&generation,&age,&rx,&tx,&rb,&tb,&viol,&is_local)!=14||
+                int fields=sscanf(line,"%lld S %63s %63s %d %d %7s %llu %llu %llu %llu %llu %llu %llu %d %d",
+                    &t,id,comm,&online,&planned,proto,&generation,&age,&rx,&tx,&rb,&tb,&viol,&is_local,&exempt);
+                if((fields!=14&&fields!=15)||(exempt!=0&&exempt!=1)||
                     !safe_name(id)||!safe_name(comm)||!safe_name(proto)||!selected(id,edge)||!selected(comm,community)||(online!=0&&online!=1)||(planned!=0&&planned!=1))continue;
                 hist_edge *r=record(rows,&count,id,comm);if(!r)continue;
                 if(r->last&&t<=r->last)continue;
@@ -98,7 +99,8 @@ static int historical(const char *path,int events,int argc,char **argv) {
                     long long delta=t-(r->last<from?from:r->last);
                     if(delta>0){
                         r->covered+=delta;if(r->prev_online)r->online+=delta;
-                        if(r->prev_planned&&!r->prev_online)r->planned_time+=delta;
+                        if(r->prev_exempt)r->exempt_time+=delta;
+                        else if(r->prev_planned&&!r->prev_online)r->planned_time+=delta;
                         else {r->expected+=delta;if(r->prev_online)r->expected_online+=delta;}
                         if(r->prev_online&&!online)r->offline_start=t;
                         else if(!r->prev_online&&online&&r->offline_start){
@@ -108,7 +110,7 @@ static int historical(const char *path,int events,int argc,char **argv) {
                         }
                     }
                 }else r->offline_start=0;
-                r->last=t;r->prev_online=online;r->prev_planned=planned;r->local=is_local;
+                r->last=t;r->prev_online=online;r->prev_planned=planned;r->prev_exempt=exempt;r->local=is_local;
                 strcpy(r->proto,proto);r->age=age;r->rx=rx;r->tx=tx;
             }
         }
@@ -133,13 +135,14 @@ static int historical(const char *path,int events,int argc,char **argv) {
             if(r->expected)snprintf(b,sizeof(b),"%.2f",eff);
             if(r->recovered){snprintf(avg,sizeof(avg),"%.1f",(double)r->recovery_total/r->recovered);snprintf(max,sizeof(max),"%lld",r->recovery_max);}
             if(!r->last||now-r->last>120)reason="no_recent_observation";
+            else if(!r->prev_online&&r->prev_exempt){status="EXEMPT";reason="health_policy";}
             else if(!r->prev_online){status=r->prev_planned?"PLANNED":"OFFLINE";reason=r->prev_planned?"planned_window":"observed_offline";}
             else if(coverage>=80.0&&r->expected){
                 if(r->reconnects>=3){status="UNSTABLE";reason="repeated_reconnects";}
                 else if(r->reconnects||r->switches||eff<99.5){status="DEGRADED";reason="reconnect_switch_or_availability";}
                 else {status="STABLE";reason="sufficient_samples_no_reconnect";}
             }
-            if(json)printf("%s{\"edge\":\"%s\",\"community\":\"%s\",\"health\":\"%s\",\"coverage_percent\":%.2f,\"availability_percent\":%s,\"effective_availability_percent\":%s,\"observed_downtime_seconds\":%lld,\"planned_offline_seconds\":%lld,\"reconnects_outside_planned_window\":%u,\"planned_reconnects\":%u,\"switches\":%u,\"rtt\":null,\"loss\":null,\"reason\":\"%s\"}",printed?",\n":"",r->id,r->community,status,coverage,r->covered?a:"null",r->expected?b:"null",r->covered-r->online,r->planned_time,r->reconnects,r->planned_reconnects,r->switches,reason);
+            if(json)printf("%s{\"edge\":\"%s\",\"community\":\"%s\",\"health\":\"%s\",\"coverage_percent\":%.2f,\"availability_percent\":%s,\"effective_availability_percent\":%s,\"observed_downtime_seconds\":%lld,\"planned_offline_seconds\":%lld,\"health_exempt_seconds\":%lld,\"reconnects_outside_planned_window\":%u,\"planned_reconnects\":%u,\"switches\":%u,\"rtt\":null,\"loss\":null,\"reason\":\"%s\"}",printed?",\n":"",r->id,r->community,status,coverage,r->covered?a:"null",r->expected?b:"null",r->covered-r->online,r->planned_time,r->exempt_time,r->reconnects,r->planned_reconnects,r->switches,reason);
             else printf("%s %s %s %.2f %s %s %lld %lld %u %u %u %llu %s %s %s\n",r->id,r->community,status,coverage,a,b,r->covered-r->online,r->planned_time,r->reconnects,r->planned_reconnects,r->switches,r->age,avg,max,reason);
             printed++;
         }
@@ -151,7 +154,7 @@ static int historical(const char *path,int events,int argc,char **argv) {
 }
 static int usage(void) {
     fputs("Usage: n2n-central-ctl [--socket PATH] [--history-dir PATH] COMMAND\n"
-          "status | statistics | list [--raw|--wide|--json|--csv] | show ID [--wide] | disconnect ID | reload\n"
+          "status | statistics | list [--raw|--wide|--json|--csv] | show ID [--wide] | disconnect ID | reconnect ID | reconnect --community NAME | reload [--check|--diff]\n"
           "health [--json] | paths [--community NAME] | routes [--community NAME|--edge ID|--json] | route-get --community NAME IP | acl [--community NAME] [--statistics]\n"
           "stability [ID] [--period 24h|72h|7d] [--community NAME] [--local] [--json]\n"
           "events [ID] [--last N] [--since 24h] [--community NAME] | watch [--interval SECONDS]\n",stderr);
@@ -189,8 +192,16 @@ int main(int argc,char **argv) {
         if(argc-i==1&&!strcmp(argv[i],"--json"))return query(path,"health-json");
         return usage();
     }
+    if(!strcmp(command,"p2p")){
+        if(i==argc)return query(path,"p2p");
+        if(argc-i==1&&!strcmp(argv[i],"--wide"))return query(path,"p2p-wide");
+        if(argc-i==1&&!strcmp(argv[i],"candidates"))return query(path,"p2p-candidates");
+        return usage();
+    }
     if(!strcmp(command,"paths")){
         if(i==argc)return query(path,"paths");
+        if(argc-i==1&&!strcmp(argv[i],"--wide"))return query(path,"paths-wide");
+        if(argc-i==1&&!strcmp(argv[i],"--json"))return query(path,"paths-json");
         if(argc-i==2&&!strcmp(argv[i],"--community")){
             snprintf(cmd,sizeof(cmd),"paths %s",argv[i+1]);return query(path,cmd);
         }
@@ -219,7 +230,15 @@ int main(int argc,char **argv) {
             if(!strcmp(argv[i],"--wide"))wide=1;else if(!strcmp(argv[i],"--raw"))wide=0;else return usage();}
         snprintf(cmd,sizeof(cmd),"show%s %s",wide?"-wide":"",id);return query(path,cmd);
     }
-    if(!strcmp(command,"disconnect")&&argc-i==1&&strlen(argv[i])<=63){
+    if(!strcmp(command,"reload")&&argc-i==1){
+        if(!strcmp(argv[i],"--check"))return query(path,"reload-check");
+        if(!strcmp(argv[i],"--diff"))return query(path,"reload-diff");
+        return usage();
+    }
+    if(!strcmp(command,"reconnect")&&argc-i==2&&!strcmp(argv[i],"--community")&&safe_name(argv[i+1])&&strlen(argv[i+1])<=63){
+        snprintf(cmd,sizeof(cmd),"reconnect-community %s",argv[i+1]);return query(path,cmd);
+    }
+    if((!strcmp(command,"disconnect")||!strcmp(command,"reconnect"))&&argc-i==1&&strlen(argv[i])<=63){
         snprintf(cmd,sizeof(cmd),"disconnect %s",argv[i]);return query(path,cmd);}
     if(i==argc&&(!strcmp(command,"status")||!strcmp(command,"statistics")||!strcmp(command,"reload")))
         return query(path,command);

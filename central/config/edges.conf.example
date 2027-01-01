@@ -11,6 +11,9 @@ enabled=true
 # allowed-subnets=192.168.90.0/24,10.90.0.0/28
 # Optional planned downtime, daily Supernode local time.
 # planned-offline=00:30-05:30
+# planned-timezone=UTC
+# health-optional=true
+# maintenance-until=1893456000
 
 # Optional allow-p2p=true must be set in the community and both Edge sections.
 # Omitted settings are false.

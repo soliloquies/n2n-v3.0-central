@@ -130,9 +130,9 @@ int main(int argc,char **argv) {
     control(argv[5],"statistics","stale_replacements=1");
     control(argv[5],"statistics","transport_switches=1");
     control(argv[5],"status","online=3");
-    CHECK(!rename(argv[6],argv[7]));control(argv[5],"reload","ERROR");
+    CHECK(!rename(argv[6],argv[7]));control(argv[5],"reload-check","ERROR");control(argv[5],"reload","ERROR");
     control(argv[5],"status","online=3");
-    CHECK(!rename(argv[8],argv[7]));control(argv[5],"reload","OK");
+    CHECK(!rename(argv[8],argv[7]));control(argv[5],"reload-diff","OK");control(argv[5],"reload","OK");
     control(argv[5],"status","online=2");
     CHECK(!read_frame(&b,buf,&m));close_peer(&b);
     /* Retained A is still able to ping. */

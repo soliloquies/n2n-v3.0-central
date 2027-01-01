@@ -40,7 +40,7 @@
 #endif
 #define CENTRAL_SOCKET "/run/n2n-central/control.sock"
 static inline void version(void) {
-    puts("Project: n2n-v3.0-central\nVersion: v3.0-central.3-dev.1\n"
+    puts("Project: n2n-v3.0-central\nVersion: v3.0-central.3-dev.2\n"
          "Architecture: linux-" CENTRAL_CPU "\nGit Commit: " CENTRAL_GIT_COMMIT
          "\nBuild Date: " CENTRAL_BUILD_DATE);
 }

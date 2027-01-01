@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""n2n-central stage collector v1.0.1; Python 3.6+, standard library only.
+"""n2n-central stage collector v1.0.2; Python 3.6+, standard library only.
 Read-only collection, typed allowlist export. No raw journal/config/packet capture.
 Time window is inclusive, interpreted in the server's local timezone unless offset supplied.
 """
@@ -7,7 +7,7 @@ from __future__ import print_function
 import argparse, collections, csv, datetime as dt, glob, gzip, hashlib, ipaddress
 import json, os, re, shutil, subprocess, tarfile, tempfile, time
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 MON_FIELDS = ("uptime communities edges online tcp udp rx_packets tx_packets rx_bytes tx_bytes "
               "queue_drops invalid_sessions source_ip source_mac arp community destination policy "
               "malformed protocol replay transport_switches control_queue_drops data_queue_drops "
@@ -247,6 +247,56 @@ def interfaces():
         rows[name] = row
     return rows
 
+def live_diagnostics(errors, socket_path):
+    """One live snapshot, not history. Typed fields only; no addresses or credentials."""
+    result = {"at_utc": iso(time.time()), "nodes": [], "paths": [], "health": {}}
+    for key, command in (("nodes", ["list", "--json"]), ("paths", ["paths", "--json"]),
+                         ("health", ["health", "--json"])):
+        rc, raw = run(["n2n-central-ctl", "--socket", socket_path] + command)
+        if rc:
+            errors.append("live_" + key + "_unavailable")
+            continue
+        try:
+            value = json.loads(raw)
+            if key == "health":
+                if not isinstance(value, dict):
+                    raise ValueError("not object")
+                for name in ("online", "enabled", "required_now", "exempt", "exempt_offline",
+                             "planned_offline", "unexpected_offline", "queue_drops_since_start"):
+                    if type(value.get(name)) is int and value[name] >= 0:
+                        result[key][name] = value[name]
+                if value.get("health") in ("UNKNOWN", "HEALTHY", "DEGRADED", "CRITICAL"):
+                    result[key]["health"] = value["health"]
+                continue
+            if not isinstance(value, list):
+                raise ValueError("not list")
+            for row in value:
+                if not isinstance(row, dict):
+                    continue
+                item = {}
+                for name in ("edge", "edge_a", "edge_b", "community"):
+                    if isinstance(row.get(name), str) and len(row[name]) <= 63:
+                        item[name + "_id"] = fingerprint(row[name])
+                for name, allowed in (("state", ("online", "offline", "planned", "disabled")),
+                                      ("transport", ("udp", "tcp", "-")),
+                                      ("path", ("DIRECT_READY", "RELAY_FALLBACK")),
+                                      ("health_policy", ("required", "optional", "scheduled", "maintenance"))):
+                    if row.get(name) in allowed:
+                        item[name] = row[name]
+                if isinstance(row.get("version"), str) and VER.fullmatch(row["version"]):
+                    item["version"] = row["version"]
+                for name in ("pair_id", "lease_seconds", "connected_seconds", "reconnects_since_start", "transport_switches_since_start"):
+                    if type(row.get(name)) is int and row[name] >= 0:
+                        item[name] = row[name]
+                for name in ("a_metrics", "b_metrics"):
+                    if isinstance(row.get(name), dict):
+                        item[name] = {k: v for k, v in row[name].items()
+                                      if k in ("direct_tx", "direct_rx", "probe_tx", "probe_rx") and type(v) is int and v >= 0}
+                result[key].append(item)
+        except (ValueError, TypeError):
+            errors.append("live_" + key + "_invalid")
+    return result
+
 def write_json(path, obj):
     with open(path, "w") as out:
         json.dump(obj, out, indent=2, sort_keys=True)
@@ -259,6 +309,7 @@ def main():
     parser.add_argument("--days", type=int, default=7, help="lookback if --since omitted (default 7)")
     parser.add_argument("--monitor", default="/var/log/n2n-central-monitor.log")
     parser.add_argument("--output-dir", default="/tmp")
+    parser.add_argument("--socket", default="/run/n2n-central/control.sock")
     parser.add_argument("--monitor-only", action="store_true", help="skip live systemd and interface queries")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args()
@@ -320,6 +371,7 @@ def main():
     if not args.monitor_only:
         summary["services"] = collect_services(start, end, folder, errors)
         summary["interfaces_at_capture"] = interfaces()
+        write_json(os.path.join(folder, "live-diagnostics.json"), live_diagnostics(errors, args.socket))
     else:
         summary["notes"].append("Live systemd and interface queries skipped.")
     summary["warnings"] = errors

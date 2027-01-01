@@ -7,14 +7,19 @@
 #define main edge_application_main
 #include "../src/linux_edge.c"
 #undef main
-static void grant_init(peer *p,edge_state *e) {
+static void grant_init(peer *p,edge_state *e,int v2) {
     uint8_t b[CENTRAL_WIRE_MAX];central_message m;
     memset(e,0,sizeof(*e));e->tap=-1;e->p2p.fd=-1;e->assignment=p->a;e->assigned=1;
     e->p2p.server.sin_family=AF_INET;e->p2p.server.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-    send_frame(p,CENTRAL_MSG_PING,p2p_cap,8);
+    e->p2p.v2=v2;send_frame(p,CENTRAL_MSG_PING,v2?p2p_cap2:p2p_cap,8);
     CHECK(read_frame(p,b,&m)&&m.type==CENTRAL_MSG_PONG);
     CHECK(read_frame(p,b,&m)&&m.type==CENTRAL_MSG_P2P_HELLO&&p2p_edge_hello(e,m.payload)&&e->p2p.hello);
+    /* V2 UDP source differs from authenticated control source. Both
+     * loopback addresses are scoped to the same test host. */
+    if(v2){close(e->p2p.fd);e->p2p.fd=p2p_socket("127.0.0.2",0);CHECK(e->p2p.fd>=0);}
     central_tx_queue q={0};p2p_edge_tick(e,&q);
+    if(v2){struct pollfd fd={e->p2p.fd,POLLIN,0};CHECK(poll(&fd,1,2000)>0);p2p_edge_receive(e);}
+
 }
 static void flush_status(peer *p,central_tx_queue *q) {
     central_tx_item *item;
@@ -34,7 +39,7 @@ int main(int argc,char **argv) {
     central_tx_queue qx={0},qy={0};int pipes[2];
     CHECK(argc==5);signal(SIGPIPE,SIG_IGN);
     open_peer(&a,argv[1],0,1);open_peer(&b,argv[2],0,1);open_peer(&c,argv[3],0,1);
-    grant_init(&a,&x);grant_init(&b,&y);
+    grant_init(&a,&x,1);grant_init(&b,&y,0);
     send_frame(&c,CENTRAL_MSG_PING,p2p_cap,8);
     CHECK(read_frame(&c,buf,&m)&&m.type==CENTRAL_MSG_PONG);no_data(&c);
     sleep(1);

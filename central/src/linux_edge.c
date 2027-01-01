@@ -94,11 +94,12 @@ typedef struct {
     uint64_t id,expiry,deadline,seq,last_ping,ping_seq,last_pong,last_status;
     uint8_t tx_key[32],rx_key[32];
     p2p_replay replay;
+    uint64_t direct_tx,direct_rx,probe_tx,probe_rx;
     central_binding remote;
     struct sockaddr_in endpoint;
 } edge_pair;
 typedef struct {
-    int fd,hello;uint64_t reg_id,reg_seq,last_reg;
+    int fd,hello,v2;uint64_t reg_id,reg_seq,last_reg;
     struct sockaddr_in server;
     uint8_t reg_key[32];
     edge_pair pairs[P2P_EDGE_PAIRS];
@@ -165,6 +166,12 @@ static void p2p_edge_receive(edge_state *e) {
     uint8_t wire[P2P_MAX_PACKET+1],body[CENTRAL_WIRE_PAYLOAD],type;size_t n;
     struct sockaddr_in from={0};socklen_t len=sizeof(from);
     ssize_t bytes=recvfrom(e->p2p.fd,wire,sizeof(wire),0,(struct sockaddr*)&from,&len);
+    if(bytes==P2P_REG_SIZE&&e->p2p.v2&&p2p_endpoint_equal(&from,&e->p2p.server)&&
+       p2p_proof_valid(wire,(size_t)bytes,"N2PC",e->p2p.reg_id,e->p2p.reg_key)){
+        if(p2p_proof(wire,"N2PA",e->p2p.reg_id,p2p_get64(wire+12),e->p2p.reg_key))
+            (void)sendto(e->p2p.fd,wire,P2P_REG_SIZE,MSG_DONTWAIT,(struct sockaddr*)&from,len);
+        return;
+    }
     if(bytes<(ssize_t)(P2P_HEADER+P2P_TAG)||bytes>(ssize_t)P2P_MAX_PACKET||memcmp(wire,"N2PD",4))return;
     uint64_t id=p2p_get64(wire+4);
     for(size_t i=0;i<P2P_EDGE_PAIRS;i++){
@@ -172,10 +179,10 @@ static void p2p_edge_receive(edge_state *e) {
         if(q->id!=id||!p2p_active(q)||!p2p_endpoint_equal(&from,&q->endpoint))continue;
         if(!p2p_open(wire,(size_t)bytes,id,q->rx_key,&q->replay,&type,body,&n))return;
         if(type==P2P_PING&&n==8)(void)p2p_send(&e->p2p,q,P2P_PONG,body,8);
-        else if(type==P2P_PONG&&n==8&&p2p_get64(body)==q->ping_seq)q->last_pong=now_sec();
+        else if(type==P2P_PONG&&n==8&&p2p_get64(body)==q->ping_seq){q->last_pong=now_sec();q->probe_rx++;}
         else if(type==P2P_DATA){
             central_binding local=p2p_local(e);
-            if(p2p_frame(&q->remote,&local,body,n))(void)write(e->tap,body,n);
+            if(p2p_frame(&q->remote,&local,body,n)&&write(e->tap,body,n)==(ssize_t)n)q->direct_rx++;
         }
         OPENSSL_cleanse(body,sizeof(body));return;
     }
@@ -185,19 +192,21 @@ static void p2p_edge_tick(edge_state *e,central_tx_queue *queue) {
     if(!p->hello||p->fd<0)return;
     if(!p->last_reg||t-p->last_reg>=2){
         uint8_t wire[P2P_REG_SIZE];p->last_reg=t;
-        if(p->reg_seq!=UINT64_MAX&&p2p_register_packet(wire,p->reg_id,++p->reg_seq,p->reg_key))
+        if(p->reg_seq!=UINT64_MAX&&(p->v2?p2p_proof(wire,"N2P2",p->reg_id,++p->reg_seq,p->reg_key):p2p_register_packet(wire,p->reg_id,++p->reg_seq,p->reg_key)))
             (void)sendto(p->fd,wire,sizeof(wire),MSG_DONTWAIT,(struct sockaddr*)&p->server,sizeof(p->server));
     }
     for(size_t i=0;i<P2P_EDGE_PAIRS;i++){
-        edge_pair *q=&p->pairs[i];uint8_t payload[9],wire[CENTRAL_WIRE_MAX];
+        edge_pair *q=&p->pairs[i];uint8_t payload[41],wire[CENTRAL_WIRE_MAX];
         if(!p2p_active(q))continue;
         if(!q->last_ping||t-q->last_ping>=1){
             q->last_ping=t;q->ping_seq=q->seq+1;p2p_put64(payload,q->ping_seq);
-            (void)p2p_send(p,q,P2P_PING,payload,8);
+            if(p2p_send(p,q,P2P_PING,payload,8))q->probe_tx++;
         }
         if((!q->last_status||t-q->last_status>=2)&&queue->cn<CENTRAL_CONTROL_SLOTS){
             p2p_put64(payload,q->id);payload[8]=(uint8_t)p2p_ready(q);
-            size_t n=central_wire_encode(CENTRAL_MSG_P2P_STATUS,payload,9,wire,sizeof(wire));
+            p2p_put64(payload+9,q->direct_tx);p2p_put64(payload+17,q->direct_rx);
+            p2p_put64(payload+25,q->probe_tx);p2p_put64(payload+33,q->probe_rx);
+            size_t n=central_wire_encode(CENTRAL_MSG_P2P_STATUS,payload,p->v2?41:9,wire,sizeof(wire));
             if(tx_push(queue,wire,n,NULL))q->last_status=t;
         }
     }
@@ -208,7 +217,8 @@ static int p2p_edge_forward(edge_state *e,const uint8_t *frame,size_t n) {
     for(size_t i=0;i<P2P_EDGE_PAIRS;i++){
         edge_pair *q=&e->p2p.pairs[i];
         if(!p2p_ready(q)||!p2p_frame(&local,&q->remote,frame,n))continue;
-        return p2p_send(&e->p2p,q,P2P_DATA,frame,n);
+        if(p2p_send(&e->p2p,q,P2P_DATA,frame,n)){q->direct_tx++;return 1;}
+        return 0;
     }
     return 0;
 }
@@ -318,7 +328,7 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered,edge_state *pe
     uint8_t rx[CENTRAL_WIRE_MAX+1],tx[CENTRAL_WIRE_MAX],frame[CENTRAL_WIRE_PAYLOAD+1],kind=0;
     central_wire_stream stream={0};central_tx_queue queue={0};size_t txlen=0;
     recovery probe={0}; probe.fd=-1;uint64_t next_probe=now_sec()+120;
-    uint64_t start=now_sec(),last_register=start,last_cap=0;
+    uint64_t start=now_sec(),last_register=start,last_cap=0,last_version=0;
     e.p2p.fd=-1;e.p2p.server=peer;
     if(fd<0)return 0;
     socklen_t peer_len=sizeof(peer);
@@ -369,9 +379,14 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered,edge_state *pe
             if(!tx_push(&queue,tx,txlen,NULL))break;
             p[0].events|=POLLOUT;p[1].events=0;
         }
+        if(e.assigned&&(!last_version||t-last_version>=30)&&queue.cn<CENTRAL_CONTROL_SLOTS){
+            const uint8_t ver[8]={'N','2','V',3,0,3,2,0};
+            last_version=t;txlen=central_wire_encode(CENTRAL_MSG_PING,ver,8,tx,sizeof(tx));
+            if(tx_push(&queue,tx,txlen,NULL))p[0].events|=POLLOUT;
+        }
         /* Separate capability probe from random heartbeat challenge. */
         if(e.assigned&&!e.p2p.hello&&(!last_cap||t-last_cap>=10)&&queue.cn<CENTRAL_CONTROL_SLOTS){
-            last_cap=t;txlen=central_wire_encode(CENTRAL_MSG_PING,p2p_cap,8,tx,sizeof(tx));
+            last_cap=t;e.p2p.v2=1;txlen=central_wire_encode(CENTRAL_MSG_PING,p2p_cap2,8,tx,sizeof(tx));
             if(tx_push(&queue,tx,txlen,NULL))p[0].events|=POLLOUT;
         }
         r=poll(p,3,!write_wait&&SSL_pending(ssl)?0:250);
@@ -430,9 +445,10 @@ int main(int argc,char **argv) {
     while(!stopping) {
         fprintf(stderr,"connecting via %s\n",udp?"udp":"tcp");
         int recovered=0;
+        uint64_t started=now_sec();
         int result=run(cfg,udp,&recovered,&persistent);
         if(result<0){exit_code=2;break;}
-        if(result)backoff=1;
+        if(result&&now_sec()-started>=120)backoff=1;
         /* Initial automatic fallback. A new authenticated session still must
          * pass the server's duplicate-session rule. No unauthenticated fallback. */
         if(cfg->config.transport==CENTRAL_AUTO) {if(udp)udp=0;else if(recovered||!result)udp=1;}

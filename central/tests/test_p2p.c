@@ -16,6 +16,15 @@ int main(void) {
     n=p2p_seal(packet,sizeof(packet),7,2,P2P_DATA,key,payload,8);CHECK(!p2p_open(packet,n,7,key,&r,&type,out,&l));
     CHECK(p2p_register_packet(reg,8,1,key));CHECK(p2p_register_valid(reg,sizeof(reg),8,0,key));
     CHECK(!p2p_register_valid(reg,sizeof(reg),8,1,key));CHECK(!p2p_register_valid(reg,sizeof(reg),8,0,wrong));
+    CHECK(p2p_proof(reg,"N2P2",8,1,key));
+    CHECK(p2p_proof_valid(reg,sizeof(reg),"N2P2",8,key));
+    CHECK(!p2p_proof_valid(reg,sizeof(reg),"N2PA",8,key));
+    CHECK(!p2p_proof_valid(reg,sizeof(reg),"N2P2",9,key));
+    CHECK(!p2p_proof_valid(reg,sizeof(reg),"N2P2",8,wrong));
+    struct sockaddr_in local={0},remote={0};
+    local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);remote.sin_addr.s_addr=htonl(0xc0000201);
+    CHECK(!p2p_endpoint_scope_compatible(&local,&remote));
+    CHECK(p2p_endpoint_scope_compatible(&local,&local));
     central_authz *a=calloc(1,sizeof(*a));CHECK(a);
     a->edge_count=2;a->community_count=1;
     for(size_t i=0;i<2;i++){

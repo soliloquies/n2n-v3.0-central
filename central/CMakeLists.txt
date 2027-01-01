@@ -116,3 +116,12 @@ if(CENTRAL_WITH_CRYPTO AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     "$<TARGET_FILE:n2n-central-ctl>" "$<TARGET_FILE:test-central-p2p_live>")
   set_tests_properties(central-p2p-live PROPERTIES TIMEOUT 60)
 endif()
+
+# Optional management verification test; core has no Python runtime dependency.
+if(CENTRAL_WITH_CRYPTO AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(Python3 3.6 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME central-upgrade-verifier COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_upgrade_verifier.py")
+  endif()
+endif()

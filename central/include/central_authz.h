@@ -21,7 +21,9 @@ typedef struct {
     char community_name[CENTRAL_NAME_MAX + 1u];
     char enrollment_key[CENTRAL_KEY_MAX + 1u];
     int allow_p2p;
-    int planned; /* daily server-local HH:MM window */
+    int health_optional, planned_utc;
+    uint64_t maintenance_until; /* UTC Unix seconds; zero means disabled */
+    int planned; /* daily HH:MM window, server-local unless UTC specified */
     unsigned planned_start,planned_end;
 } central_edge_auth;
 

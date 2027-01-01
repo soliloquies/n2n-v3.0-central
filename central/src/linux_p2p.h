@@ -5,6 +5,7 @@
 /* Extension is negotiated through a reserved first PING value; legacy
  * servers echo it, legacy clients never intentionally advertise it. */
 static const uint8_t p2p_cap[8]={'N','2','P','C','A','P',1,0};
+static const uint8_t p2p_cap2[8]={'N','2','P','C','A','P',2,0};
 #define P2P_LEASE 15u
 #define P2P_REFRESH 5u
 #define P2P_READY 4u
@@ -31,6 +32,11 @@ static inline int p2p_endpoint_valid(const struct sockaddr_in *a) {
     uint32_t ip=ntohl(a->sin_addr.s_addr);
     return a->sin_family==AF_INET&&a->sin_port&&ip&&ip!=UINT32_MAX&&(ip>>24)<224&&(ip>>24)!=0;
 }
+/* Loopback is reachable only when both observations are local to the
+ * same rendezvous host. Never grant a remote Edge its own loopback. */
+static inline int p2p_endpoint_scope_compatible(const struct sockaddr_in *a,const struct sockaddr_in *b) {
+    return ((ntohl(a->sin_addr.s_addr)>>24)==127)==((ntohl(b->sin_addr.s_addr)>>24)==127);
+}
 static inline int p2p_socket(const char *address,unsigned port) {
     int fd=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
     struct sockaddr_in a={0};a.sin_family=AF_INET;a.sin_port=htons((uint16_t)port);
@@ -47,6 +53,17 @@ static inline int p2p_register_valid(const uint8_t *in,size_t n,uint64_t id,uint
     if(n!=P2P_REG_SIZE||memcmp(in,"N2PR",4)||p2p_get64(in+4)!=id)return 0;
     seq=p2p_get64(in+12);
     return seq>last&&p2p_register_packet(expected,id,seq,key)&&!CRYPTO_memcmp(in,expected,n);
+}
+/* Registration v2: same-sized authenticated challenge and reply. No
+ * amplification and no candidate activation without return reachability.
+ * Domain-separated MACs prevent converting one packet kind into another. */
+static inline int p2p_proof(uint8_t out[P2P_REG_SIZE],const char magic[4],uint64_t id,uint64_t value,const uint8_t key[32]) {
+    unsigned n=0;memcpy(out,magic,4);p2p_put64(out+4,id);p2p_put64(out+12,value);
+    return HMAC(EVP_sha256(),key,32,out,20,out+20,&n)!=NULL&&n==32;
+}
+static inline int p2p_proof_valid(const uint8_t *in,size_t n,const char magic[4],uint64_t id,const uint8_t key[32]) {
+    uint8_t expect[P2P_REG_SIZE];
+    return n==P2P_REG_SIZE&&p2p_proof(expect,magic,id,p2p_get64(in+12),key)&&!CRYPTO_memcmp(expect,in,n);
 }
 /* AES-256-GCM, independent random directional keys per pair generation.
  * Nonce = zero prefix + unique uint64 sequence; header is authenticated. */

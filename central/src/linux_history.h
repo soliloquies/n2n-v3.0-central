@@ -79,9 +79,18 @@ static inline void history_stop(int fd,pid_t child) {
 }
 static inline int planned_now(const central_edge_auth *e,time_t now) {
     struct tm tm;unsigned minute;
-    if(!e->planned||!localtime_r(&now,&tm))return 0;
+    if(!e->planned||!(e->planned_utc?gmtime_r(&now,&tm):localtime_r(&now,&tm)))return 0;
     minute=(unsigned)(tm.tm_hour*60+tm.tm_min);
     return e->planned_start<e->planned_end?
       minute>=e->planned_start&&minute<e->planned_end:minute>=e->planned_start||minute<e->planned_end;
+}
+static inline const char *health_policy(const central_edge_auth *e,time_t now) {
+    if(e->health_optional)return "optional";
+    if(now>=0&&e->maintenance_until>(uint64_t)now)return "maintenance";
+    if(e->planned)return "scheduled";
+    return "required";
+}
+static inline int health_exempt(const central_edge_auth *e,time_t now) {
+    return e->health_optional||(now>=0&&e->maintenance_until>(uint64_t)now);
 }
 #endif

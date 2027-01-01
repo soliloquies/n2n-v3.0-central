@@ -32,6 +32,21 @@ int main(void) {
     CHECK(b && !central_authz_unchanged(a,0,b,0));central_authz_destroy(b);
     b=parse(COMM "[edge:alpha]\ncommunity=private\nip=10.10.11.11\nkey=" KEY_A "\nenabled=false\n");
     CHECK(b && !central_authz_unchanged(a,0,b,0));central_authz_destroy(b);
+    /* ACL changes in one community do not revoke another. */
+    const char *other="[community:other]\nsubnet=192.0.2.0/24\n[edge:gamma]\ncommunity=other\nip=192.0.2.2\nkey=test-key-C-000000000000000000000000000000000000000\nenabled=true\n";
+    char config[4096];
+    snprintf(config,sizeof(config),"%s%s",COMM EDGE_A EDGE_B,other);
+    central_authz *old=parse(config);
+    CHECK(old);
+    strcat(config,"[policy:test]\ncommunity=other\nsrc=0.0.0.0/0\ndst=0.0.0.0/0\naction=deny\n");
+    b=parse(config);
+    CHECK(b&&central_authz_unchanged(old,0,b,0)&&central_authz_unchanged(old,1,b,1)&&!central_authz_unchanged(old,2,b,2));
+    central_authz_destroy(old);central_authz_destroy(b);
+    b=parse(COMM EDGE_A "health-optional=true\nmaintenance-until=1893456000\nplanned-timezone=UTC\n");
+    CHECK(b&&b->edges[0].health_optional&&b->edges[0].maintenance_until==1893456000&&b->edges[0].planned_utc);
+    CHECK(central_authz_unchanged(a,0,b,0));central_authz_destroy(b);
+    CHECK(!parse(COMM EDGE_A "health-optional=true\nhealth-optional=false\n"));
+    CHECK(!parse(COMM EDGE_A "maintenance-until=99999999999999999999\n"));
     CHECK(!parse(COMM COMM EDGE_A));
     CHECK(!parse(COMM EDGE_A EDGE_A));
     CHECK(!parse(COMM EDGE_A "enabled=false\n"));
