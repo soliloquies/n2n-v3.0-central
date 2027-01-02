@@ -1,0 +1,44 @@
+name: Publish verified dev.7 prerelease
+on:
+  push:
+    branches: [central-publish-dev7]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-central-dev7
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'soliloquies/n2n-v3.0-central' && github.ref == 'refs/heads/central-publish-dev7'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify successful CI and publish original artifact bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=53251770345
+          target=e30bd3b064052dcfae12617722091a33c2591362
+          artifact=18447445433
+          tag=v3.0-central.3-dev.7
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/actions/runs/$run" --jq .head_sha)" = "$target"
+          test "$(gh api "$repo/actions/runs/$run" --jq .conclusion)" = success
+          test "$(gh api "$repo/actions/artifacts/$artifact" --jq .name)" = packages-candidate-unverified
+          test "$(gh api "$repo/actions/artifacts/$artifact" --jq .workflow_run.id)" = "$run"
+          test "$(gh api "$repo/git/ref/heads/central-release-dev7" --jq .object.sha)" = "$target"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing replacement'; exit 1
+          fi
+          mkdir delivery
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name packages-candidate-unverified --dir delivery
+          (cd delivery && sha256sum -c SHA256SUMS)
+          test -f delivery/n2n-central_3.0.3-dev.7_amd64.deb
+          test -f delivery/n2n-central-3.0.3-0.dev.7.x86_64.rpm
+          test -f delivery/n2n-central-3.0.3-dev.7-linux-amd64.tar.gz
+          test -f delivery/n2n-central-management-3.0.3-dev.7.tar.gz
+          gh release create "$tag" delivery/*.rpm delivery/*.deb delivery/*.tar.gz delivery/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$target" --prerelease --latest=false --title "$tag (Native Edge upgrade candidate)" --notes "Original verified Linux AMD64 artifacts from Actions #27. Native host grouping, signed repository, host-level tasks, local transaction and rollback implementation. All CI jobs passed (CentOS 7 VM, Debian 11/12, native integration, WebUI, sanitizers and upstream smoke). Native remote package installation and crash recovery still require real-host acceptance; central task registry is in memory. Opt-in development prerelease, not production-stable. Source: $target. CI: https://github.com/$GITHUB_REPOSITORY/actions/runs/$run"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,assets
