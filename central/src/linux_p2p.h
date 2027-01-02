@@ -6,6 +6,10 @@
  * servers echo it, legacy clients never intentionally advertise it. */
 static const uint8_t p2p_cap[8]={'N','2','P','C','A','P',1,0};
 static const uint8_t p2p_cap2[8]={'N','2','P','C','A','P',2,0};
+static const uint8_t p2p_cap3[8]={'N','2','P','C','A','P',3,0};
+#define P2P_HOSTS 4u
+#define P2P_PATHS 8u
+#define P2P_GRANT3 152u
 #define P2P_LEASE 15u
 #define P2P_REFRESH 5u
 #define P2P_READY 4u
@@ -33,6 +37,17 @@ static inline int p2p_endpoint_equal(const struct sockaddr_in *a,const struct so
 static inline int p2p_endpoint_valid(const struct sockaddr_in *a) {
     uint32_t ip=ntohl(a->sin_addr.s_addr);
     return a->sin_family==AF_INET&&a->sin_port&&ip&&ip!=UINT32_MAX&&(ip>>24)<224&&(ip>>24)!=0;
+}
+static inline int p2p_private(const struct sockaddr_in *a) {
+    uint32_t ip=ntohl(a->sin_addr.s_addr);
+    return p2p_endpoint_valid(a)&&((ip>>24)==10||(ip>>20)==0xac1||(ip>>16)==0xc0a8);
+}
+static inline void p2p_get_endpoint(struct sockaddr_in *a,const uint8_t *p) {
+    memset(a,0,sizeof(*a));a->sin_family=AF_INET;
+    memcpy(&a->sin_addr,p,4);memcpy(&a->sin_port,p+4,2);
+}
+static inline void p2p_put_endpoint(uint8_t *p,const struct sockaddr_in *a) {
+    memcpy(p,&a->sin_addr,4);memcpy(p+4,&a->sin_port,2);
 }
 typedef struct {struct sockaddr_in endpoint;uint64_t verified;} p2p_candidate;
 static inline void p2p_remember(p2p_candidate slots[P2P_CANDIDATES],const struct sockaddr_in *addr,uint64_t now){

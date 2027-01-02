@@ -25,6 +25,10 @@ ip link add "$vb" type veth peer name uplink netns "$b"
 for v in "$va" "$vb"; do ip link set "$v" master "$br"; ip link set "$v" up; done
 ip -n "$a" addr add 192.0.2.2/24 dev uplink
 ip -n "$b" addr add 192.0.2.3/24 dev uplink
+# Private secondary subnet is not the rendezvous source; force the
+# candidate engine to use actual advertised LAN addresses.
+ip -n "$a" addr add 10.88.0.2/24 dev uplink
+ip -n "$b" addr add 10.88.0.3/24 dev uplink
 for ns in "$a" "$b"; do ip -n "$ns" link set uplink up; ip -n "$ns" link set lo up; done
 "$bin/n2n-central-keygen" --init-server "$d/server.key"
 port=$((20000 + $$ % 20000)); rendezvous=$((port+20000))
@@ -59,26 +63,29 @@ wait_online() {
 ping_a() { ip netns exec "$a" ping -c "$1" -W 2 10.77.11.12; }
 rx() { ctl statistics | sed -n 's/^rx_packets=\([0-9]*\).*/\1/p'; }
 wait_online
-for i in $(seq 1 20); do
+ip netns exec "$a" iptables -A OUTPUT -p udp -d 192.0.2.3 -j DROP
+ip netns exec "$b" iptables -A OUTPUT -p udp -d 192.0.2.2 -j DROP
+for i in $(seq 1 30); do
     ping_a 1 || :
     if ctl paths --community VPN | grep -q DIRECT_READY; then break; fi
     sleep 1
 done
 ctl paths --community VPN | grep DIRECT_READY
+ctl paths --json | grep LAN_DIRECT
 # No relay DATA packets for an established direct ICMP exchange.
 before=$(rx); ping_a 3; after=$(rx)
 test "$after" -eq "$before"
-# Blackhole peer UDP only, not control/rendezvous. Allow heartbeat timeout.
-ip netns exec "$a" iptables -A OUTPUT -p udp -d 192.0.2.3 -j DROP
-ip netns exec "$b" iptables -A OUTPUT -p udp -d 192.0.2.2 -j DROP
+# Blackhole both candidates, not control/rendezvous.
+ip netns exec "$a" iptables -A OUTPUT -p udp -d 10.88.0.3 -j DROP
+ip netns exec "$b" iptables -A OUTPUT -p udp -d 10.88.0.2 -j DROP
 for i in $(seq 1 12); do
     if ctl paths | grep -q RELAY_FALLBACK; then break; fi
     sleep 1
 done
 ctl paths | grep RELAY_FALLBACK
 before=$(rx); ping_a 3; after=$(rx); test "$after" -gt "$before"
-ip netns exec "$a" iptables -D OUTPUT -p udp -d 192.0.2.3 -j DROP
-ip netns exec "$b" iptables -D OUTPUT -p udp -d 192.0.2.2 -j DROP
+ip netns exec "$a" iptables -D OUTPUT -p udp -d 10.88.0.3 -j DROP
+ip netns exec "$b" iptables -D OUTPUT -p udp -d 10.88.0.2 -j DROP
 for i in $(seq 1 20); do
     ping_a 1 || :
     if ctl paths | grep -q DIRECT_READY; then break; fi

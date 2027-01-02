@@ -3,6 +3,10 @@
 import argparse
 import base64
 import http.client
+import hashlib
+import ssl
+import time
+import shutil
 import json
 import os
 from pathlib import Path
@@ -206,6 +210,102 @@ class Management(unittest.TestCase):
         self.assertEqual(q.verify_running("h",{"id":a["id"]}),{"confirmed":True})
         for _ in range(2):
             self.assertEqual(q.report("h",{"id":a["id"],"state":"succeeded"})["state"],"succeeded")
+    @unittest.skipUnless(shutil.which("dpkg-deb"),"native Debian metadata tool required")
+    def test_https_web_to_agent_signed_upgrade_and_rollback(self):
+        # Real HTTPS/authentication, signed actual deb archives, metadata check,
+        # queue and agent. Only privileged systemctl/dpkg installation simulated.
+        root=self.root
+        old="v3.0-central.3-dev.5"; new="v3.0-central.3-dev.6"
+        agents=root/"agents.json"
+        agents.write_text(json.dumps({"h":{"token":"x"*40,"edges":["one"],"arch":"amd64","kind":"deb"}}))
+        agents.chmod(0o600)
+        q=UpgradeQueue(self.c,agents)
+        private=root/"signing.pem"; public=root/"public.pem"
+        def openssl(*args):
+            subprocess.run(["openssl"]+list(map(str,args)),check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        openssl("genpkey","-algorithm","RSA","-pkeyopt","rsa_keygen_bits:2048","-out",private)
+        openssl("pkey","-in",private,"-pubout","-out",public)
+        approved={}
+        for v,num in [(old,5),(new,6)]:
+            tree=root/("deb"+str(num));(tree/"DEBIAN").mkdir(parents=True)
+            native="3.0.3~dev."+str(num)
+            (tree/"DEBIAN/control").write_text("Package: n2n-central\nVersion: "+native+"\nArchitecture: amd64\nMaintainer: Test <test@example.invalid>\nDescription: test fixture\n")
+            pkg=root/("test"+str(num)+".deb")
+            subprocess.run(["dpkg-deb","--build",str(tree),str(pkg)],check=True,stdout=subprocess.DEVNULL)
+            manifest=root/("manifest"+str(num)); sig=root/("sig"+str(num))
+            manifest.write_text(json.dumps({"filename":pkg.name,"version":v,"kind":"deb","arch":"amd64",
+                "size":pkg.stat().st_size,"sha256":hashlib.sha256(pkg.read_bytes()).hexdigest(),"expires":int(time.time())+600}))
+            openssl("dgst","-sha256","-sign",private,"-out",sig,manifest)
+            approved[v]={"package":str(pkg),"manifest":str(manifest),"signature":str(sig),"package_version":native}
+        cert=root/"tls.pem"; tlskey=root/"tls.key"
+        # Explicit SAN in self-signed disposable certificate.
+        openssl("req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost",
+                "-addext","subjectAltName=IP:127.0.0.1","-keyout",tlskey,"-out",cert)
+        try:
+            server=HTTPServer(("127.0.0.1",0),handler(self.c,b"a"*40,b"b"*40,"https://test",q))
+        except OSError as exc:
+            self.skipTest("loopback sockets unavailable: "+str(exc))
+        origin="https://127.0.0.1:"+str(server.server_port)
+        server.RequestHandlerClass=handler(self.c,b"a"*40,b"b"*40,origin,q)
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(str(cert),str(tlskey))
+        server.socket=ctx.wrap_socket(server.socket,server_side=True)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        actual={"version":old,"online":True,"fail":False}; calls=[]
+        self.c.read=lambda key:[{"edge":"one","state":"online" if actual["online"] else "offline","version":actual["version"]}]
+        unit="n2n-central-edge@one.service"
+        def runner(args,timeout=60):
+            calls.append(args)
+            if args[0]=="dpkg-deb":return subprocess.check_output(args,universal_newlines=True)
+            if args[0].endswith("n2n-central-edge"):return "Version: "+actual["version"]
+            if args[:2]==["systemctl","list-units"]:return unit+" loaded active running Edge"
+            if args[:2]==["dpkg","-i"]:
+                native=subprocess.check_output(["dpkg-deb","-f",args[2],"Version"],universal_newlines=True).strip()
+                actual["version"]=new if native.endswith(".6") else old
+            if args[:2]==["systemctl","start"] and actual["version"]==new and actual["fail"]:
+                raise subprocess.CalledProcessError(1,args)
+            return ""
+        (root/"agent").mkdir(mode=0o700)
+        agent=Agent({"host":"h","origin":origin,"token":"x"*40,"kind":"deb","arch":"amd64",
+                     "edge_units":[unit],"public_key":str(public),"ca_file":str(cert),"approved_releases":approved},
+                    root/"agent",runner)
+        def browser(method,path,body=None,csrf=None,role="admin"):
+            headers={"Authorization":"Basic "+base64.b64encode((role+":"+("a" if role=="admin" else "b")*40).encode()).decode()}
+            if body is not None:headers.update({"Origin":origin,"X-Central-CSRF":csrf or "", "Content-Type":"application/json"})
+            conn=http.client.HTTPSConnection("127.0.0.1",server.server_port,context=ssl.create_default_context(cafile=str(cert)),timeout=5)
+            try:
+                conn.request(method,path,json.dumps(body) if body is not None else None,headers)
+                res=conn.getresponse();return res.status,json.loads(res.read())
+            finally:conn.close()
+        agent.heartbeat()
+        csrf=browser("GET","/api/session")[1]["csrf"]
+        inventory=browser("GET","/api/upgrade-hosts")[1][0]
+        self.assertEqual(inventory["installed_version"],old)
+        self.assertEqual(inventory["agent_state"],"ready")
+        self.assertNotIn("x"*40,json.dumps(inventory))
+        def queue(v):
+            return browser("POST","/api/operation",{"action":"upgrade-schedule","host":"h","version":v,"confirm":True},csrf)
+        self.assertEqual(queue(old)[0],409)
+        self.assertEqual(queue("v3.0-central.3-dev.99")[0],409)
+        self.assertEqual(browser("GET","/api/upgrade-hosts",role="viewer")[0],403)
+        self.assertEqual(queue(new)[0],200)
+        agent.once()
+        self.assertEqual(browser("GET","/api/upgrades")[1][-1]["state"],"succeeded")
+        self.assertEqual(actual["version"],new)
+        agent.heartbeat()
+        self.assertEqual(browser("GET","/api/upgrade-hosts")[1][0]["installed_version"],new)
+        # Simulated downgrade then upgrade failing service start triggers signed rollback.
+        self.assertEqual(queue(old)[0],200)
+        agent.once()
+        agent.heartbeat()
+        self.assertEqual(queue(new)[0],200)
+        actual["fail"]=True
+        agent.once()
+        self.assertEqual(browser("GET","/api/upgrades")[1][-1]["state"],"rolled-back")
+        self.assertEqual(actual["version"],old)
+        self.assertFalse(agent.marker.exists())
+        self.assertEqual(sum(c[:2]==["dpkg","-i"] for c in calls),4)
+
     def test_http_roles_csrf(self):
         # Real loopback HTTP socket, fake local management transport.
         try:

@@ -257,3 +257,24 @@ Private credentials are not recoverable from the normal inventory; rotate
 only when intentionally replacing an existing customer key.
 If issuance reports identity permissions, check private ownership and mode
 0600 and the installed keygen path; never make the identity world-readable.
+
+### dev.6: agent version inventory and controlled canary
+
+The new agent sends its installed binary version and locally approved release
+names before each claim. Admin Upgrades shows the last reported host state,
+approved version options, and actual Edge versions from the Supernode.
+Reports older than 180 seconds are stale; a missing report is not evidence of
+a healthy host. The queue rejects an already installed version or a target
+without reported local target/rollback approval on a fresh agent. Approval is
+not signature verification; both packages still pass offline signature,
+digest, expiry and native package metadata checks at execution time.
+
+For the first canary use a separate, noncritical Linux Edge-only host, with
+the old and new packages plus independent locally signed manifests staged.
+Upgrade Web first, then update the host agent scripts together (do not replace
+scripts during an active task). Keep the timer disabled. Run the agent once to
+publish inventory; choose the host and target in Upgrades, and run once again.
+Verify the target version online, tunnel traffic and service state. Confirm
+rollback on a disposable test host before enabling automatic polling or queueing
+more hosts. Older agents can still claim jobs; they cannot report approval
+inventory. A Web-only upgrade does not install a new Edge binary or agent.

@@ -18,7 +18,50 @@ static int grant(edge_state *to,edge_state *from,unsigned direction,uint64_t exp
     p[32]=(uint8_t)(direction+1);p[64]=(uint8_t)(2-direction);
     return p2p_edge_grant(to,p);
 }
+static int multi_test(void) {
+    edge_state a,b;central_tx_queue qa={0},qb={0};int fds[2];
+    uint8_t pa[P2P_GRANT3]={0},pb[P2P_GRANT3]={0},frame[34]={0},out[34];
+    CHECK(init(&a,1)&&init(&b,2)&&pipe(fds)==0);b.tap=fds[1];
+    struct sockaddr_in aa={0},bb={0};socklen_t l=sizeof(aa);
+    CHECK(!getsockname(a.p2p.fd,(struct sockaddr*)&aa,&l));
+    CHECK(!getsockname(b.p2p.fd,(struct sockaddr*)&bb,&l));
+    uint64_t expiry=(uint64_t)time(NULL)+P2P_LEASE;
+    uint8_t *v[2]={pa,pb};edge_state *remote[2]={&b,&a};struct sockaddr_in ads[2]={bb,aa};
+    for(int i=0;i<2;i++){
+        p2p_put64(v[i],2);p2p_put64(v[i]+8,expiry);
+        memcpy(v[i]+16,remote[i]->assignment.ip,4);memcpy(v[i]+20,remote[i]->assignment.mac,6);
+        p2p_put_endpoint(v[i]+26,&ads[i]);v[i][32]=(uint8_t)(i+1);v[i][64]=(uint8_t)(2-i);
+        struct sockaddr_in bad=ads[i];bad.sin_addr.s_addr=htonl(0x7f000002);
+        v[i][96]=2;p2p_put_endpoint(v[i]+97,&bad);
+        v[i][103]=2;p2p_put_endpoint(v[i]+104,&ads[i]);
+    }
+    CHECK(p2p_edge_grant_ex(&a,pa,1)&&p2p_edge_grant_ex(&b,pb,1));
+    for(int i=0;i<60;i++){
+        p2p_edge_tick(&a,&qa);p2p_edge_tick(&b,&qb);
+        p2p_edge_receive(&a);p2p_edge_receive(&b);
+        if(p2p_ready(&a.p2p.pairs[0])&&p2p_ready(&b.p2p.pairs[0]))break;
+        usleep(50000);
+    }
+    edge_pair *ap=&a.p2p.pairs[0],*bp=&b.p2p.pairs[0];
+    CHECK(p2p_ready(ap)&&p2p_ready(bp)&&ap->selected==1&&bp->selected==1);
+    memcpy(frame,b.assignment.mac,6);memcpy(frame+6,a.assignment.mac,6);frame[12]=8;
+    frame[14]=0x45;frame[17]=20;frame[22]=64;frame[23]=1;
+    memcpy(frame+26,a.assignment.ip,4);memcpy(frame+30,b.assignment.ip,4);
+    CHECK(p2p_edge_forward(&a,frame,sizeof(frame)));
+    struct pollfd p={fds[0],POLLIN,0};
+    for(int i=0;i<20;i++){p2p_edge_receive(&b);if(poll(&p,1,50)>0)break;}
+    CHECK(poll(&p,1,100)>0&&read(fds[0],out,sizeof(out))==sizeof(out)&&!memcmp(frame,out,sizeof(out)));
+    /* Reordered/removed candidate set must preserve successful path and nonce. */
+    uint64_t seq=ap->seq;
+    sleep(1);p2p_put64(pa+8,(uint64_t)time(NULL)+P2P_LEASE);
+    memset(pa+96,0,P2P_GRANT3-96);pa[110]=2;p2p_put_endpoint(pa+111,&bb);
+    CHECK(p2p_edge_grant_ex(&a,pa,1)&&ap->selected==2&&ap->seq==seq&&p2p_ready(ap));
+    ap->paths[2].last_pong=0;select_path(ap);CHECK(!p2p_edge_forward(&a,frame,sizeof(frame)));
+    close(fds[0]);close(fds[1]);close(a.p2p.fd);close(b.p2p.fd);
+    puts("P2P multi-candidate UDP: unreachable first path, direct data, renewal, fallback PASS");return 0;
+}
 int main(void) {
+    CHECK(!multi_test());
     edge_state a,b;central_tx_queue qa={0},qb={0};int fds[2];uint8_t frame[34]={0},out[34];
     CHECK(init(&a,1)&&init(&b,2)&&pipe(fds)==0);b.tap=fds[1];
     uint64_t exp=(uint64_t)time(NULL)+P2P_LEASE;

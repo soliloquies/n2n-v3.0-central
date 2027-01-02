@@ -114,7 +114,10 @@ if(CENTRAL_WITH_CRYPTO AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME central-p2p-live COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p2p_live.sh"
     "$<TARGET_FILE:n2n-central-keygen>" "$<TARGET_FILE:n2n-central-supernode>"
     "$<TARGET_FILE:n2n-central-ctl>" "$<TARGET_FILE:test-central-p2p_live>")
-  set_tests_properties(central-p2p-live PROPERTIES TIMEOUT 60)
+  add_test(NAME central-p2p-live-v3 COMMAND "${CMAKE_COMMAND}" -E env N2N_TEST_MULTI=1 sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p2p_live.sh"
+    "$<TARGET_FILE:n2n-central-keygen>" "$<TARGET_FILE:n2n-central-supernode>"
+    "$<TARGET_FILE:n2n-central-ctl>" "$<TARGET_FILE:test-central-p2p_live>")
+  set_tests_properties(central-p2p-live central-p2p-live-v3 PROPERTIES TIMEOUT 60)
 endif()
 
 # Optional management verification test; core has no Python runtime dependency.

@@ -17,6 +17,7 @@ from urllib.request import Request, build_opener, HTTPSHandler, HTTPRedirectHand
 
 from control import private_read, private_dir, atomic_write, name, Rejected
 from verify_upgrade import verify
+from upgrades import VERSION as RELEASE_VERSION
 
 EDGE_UNIT = re.compile(r"n2n-central-edge(?:@[A-Za-z0-9_.-]{1,63})?\.service\Z")
 VERSION = re.compile(r"Version: (v[^\s]+)")
@@ -48,6 +49,9 @@ class Agent:
             raise Rejected("unsupported platform")
         self.opener = build_opener(HTTPSHandler(context=ssl.create_default_context(cafile=config.get("ca_file"))), NoRedirect())
         self.marker = self.state / "current.json"
+        approved=config.get("approved_releases")
+        if not isinstance(approved,dict) or len(approved)>32 or any(not RELEASE_VERSION.fullmatch(v) for v in approved):
+            raise Rejected("invalid local approved release inventory")
         if not isinstance(config["edge_units"], list) or not config["edge_units"] or not all(EDGE_UNIT.fullmatch(u) for u in config["edge_units"]):
             raise Rejected("explicit Edge unit inventory required")
 
@@ -183,6 +187,10 @@ class Agent:
             self.report(job, "succeeded")
             self.marker.unlink()
 
+    def heartbeat(self):
+        self.request("heartbeat",{"version":self.installed_version(),
+                                  "approved":list(self.config["approved_releases"])})
+
     def once(self):
         # Persistent marker prevents duplicate installs after process crash.
         if self.marker.exists():
@@ -194,6 +202,7 @@ class Agent:
             else:
                 raise Rejected("unfinished host task; inspect local installation/rollback before clearing marker and reviewing task")
             return
+        self.heartbeat()
         job = self.request("claim", {})
         if job is None:
             return

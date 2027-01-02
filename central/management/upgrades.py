@@ -21,6 +21,7 @@ class UpgradeQueue:
     def __init__(self, controller, agents_file):
         self.controller = controller
         self.path = controller.state / "upgrades.json"
+        self.reports_path = controller.state / "upgrade-agents-status.json"
         self.agents = json.loads(private_read(agents_file, 128*1024).decode())
         if not isinstance(self.agents, dict) or len(self.agents) > 256:
             raise Rejected("invalid agent inventory")
@@ -53,9 +54,37 @@ class UpgradeQueue:
             raise Rejected("upgrade history full; archive terminal jobs")
         atomic_write(self.path, data)
 
+    def agent_reports(self):
+        if not self.reports_path.exists():
+            return {}
+        return json.loads(private_read(self.reports_path, 512*1024).decode())
+
+    def heartbeat(self, host, body):
+        version, approved = body.get("version"), body.get("approved")
+        if (not isinstance(version, str) or not VERSION.fullmatch(version) or
+            not isinstance(approved, list) or len(approved)>32 or
+            any(not isinstance(v,str) or not VERSION.fullmatch(v) for v in approved) or
+            len(set(approved))!=len(approved)):
+            raise Rejected("invalid agent version inventory")
+        with self.controller.lock():
+            reports=self.agent_reports()
+            reports={h:r for h,r in reports.items() if h in self.agents}
+            reports[host]={"version":version,"approved":sorted(approved),"seen":int(time.time())}
+            atomic_write(self.reports_path,json.dumps(reports,separators=(",",":")).encode())
+        return {"recorded":True}
+
     def inventory(self):
-        return [{"host": host, "edges": data["edges"], "arch": data["arch"], "kind": data["kind"]}
-                for host, data in self.agents.items()]
+        reports=self.agent_reports()
+        now=int(time.time())
+        result=[]
+        for host,data in self.agents.items():
+            report=reports.get(host,{})
+            fresh=bool(report) and 0<=now-report["seen"]<=180
+            result.append({"host":host,"edges":data["edges"],"arch":data["arch"],"kind":data["kind"],
+                "agent_state":"ready" if fresh else "stale" if report else "unknown",
+                "installed_version":report.get("version","UNKNOWN"),
+                "approved_versions":report.get("approved",[]),"last_seen":report.get("seen")})
+        return result
 
     def schedule(self, body):
         return self.schedule_batch({"hosts": [body.get("host")], "version": body.get("version"),
@@ -74,6 +103,12 @@ class UpgradeQueue:
             raise Rejected("explicit confirmation required")
         with self.controller.lock():
             rows = self.records()
+            for entry in self.inventory():
+                if entry["host"] in hosts and entry["agent_state"]=="ready":
+                    if version==entry["installed_version"]:
+                        raise Rejected("target already installed on "+entry["host"])
+                    if version not in entry["approved_versions"] or entry["installed_version"] not in entry["approved_versions"]:
+                        raise Rejected("target or rollback not locally approved on "+entry["host"])
             if any(row["host"] in hosts and row["state"] not in TERMINAL for row in rows):
                 raise Rejected("host already has a pending or active task")
             now = int(time.time())

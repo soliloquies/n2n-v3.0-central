@@ -1,7 +1,7 @@
 name: Central Linux AMD64 delivery
 on:
   push:
-    branches: [central-release-dev5]
+    branches: [central-release-dev6]
     paths-ignore: ['DEVELOPMENT_STATUS.md', 'CHANGELOG.md']
   pull_request:
     branches: [main]
@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
 env:
-  CENTRAL_DEV_NUMBER: "5"
+  CENTRAL_DEV_NUMBER: "6"
 permissions:
   contents: read
 concurrency:
@@ -229,7 +229,7 @@ jobs:
     needs: [build, userland, centos7-vm, native, sanitizers, upstream-smoke, management]
     # One-shot, user-authorized promotion of this candidate only. A new main
     # head or a different candidate commit ancestry stops publication.
-    if: github.repository == 'soliloquies/n2n-v3.0-central' && github.ref == 'refs/heads/central-release-dev5' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
+    if: github.repository == 'soliloquies/n2n-v3.0-central' && github.ref == 'refs/heads/central-release-dev6' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -242,10 +242,10 @@ jobs:
         run: |
           set -euo pipefail
           (cd delivery-packages && sha256sum -c SHA256SUMS)
-          base=1e96541dc971a98753077b6f7288a97ded1f9484
+          base=ce41b3a02ffb6e2e9be2f00f5f1d6651236c1fde
           tag=v3.0-central.3-dev.$CENTRAL_DEV_NUMBER
           repo="repos/$GITHUB_REPOSITORY"
-          test "$(gh api "$repo/git/ref/heads/central-release-dev5" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "$repo/git/ref/heads/central-release-dev6" --jq .object.sha)" = "$GITHUB_SHA"
           main="$(gh api "$repo/git/ref/heads/main" --jq .object.sha)"
           test "$main" = "$base" || test "$main" = "$GITHUB_SHA"
           test "$(gh api "$repo/compare/$base...$GITHUB_SHA" --jq .status)" = ahead
@@ -257,7 +257,7 @@ jobs:
             gh api --method PATCH "$repo/git/refs/heads/main" -f sha="$GITHUB_SHA" -F force=false
           fi
           test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          gh release create "$tag" delivery-packages/*.rpm delivery-packages/*.deb delivery-packages/*.tar.gz delivery-packages/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false --title "$tag (Management & P2P development release)" --notes "Tested Linux AMD64 core packages and optional Web management bundle, with prototype-aligned Slate console shell, local app icon, admin key inventory and fingerprint, scoped credential lifecycle, deployment and host upgrade actions, and P2P delayed-probe recovery. The management files are bundled in DEB/RPM/TAR but services remain opt-in. Development release; not a production-stable declaration. Multi-WAN, real signed remote upgrade/rollback and prolonged network soak still require field acceptance. Commit: $GITHUB_SHA. CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh release create "$tag" delivery-packages/*.rpm delivery-packages/*.deb delivery-packages/*.tar.gz delivery-packages/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "$tag (Adaptive P2P & Edge upgrades development preview)" --notes "Tested Linux AMD64 core packages and optional Web management bundle, with bounded IPv4 LAN/observed candidate negotiation, legacy P2P compatibility, agent version/approval inventory and tested HTTPS upgrade transaction. The management files are bundled in DEB/RPM/TAR but services remain opt-in. Development release; not a production-stable declaration. Full Multi-WAN source selection, peer-reflexive migration, IPv6, actual privileged remote install/rollback and prolonged network soak remain future or field validation gates. Commit: $GITHUB_SHA. CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
         env:
           GH_TOKEN: ${{ github.token }}
 

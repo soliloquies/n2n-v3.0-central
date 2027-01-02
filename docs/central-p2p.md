@@ -104,3 +104,28 @@ set allow-p2p=false globally and restart (leave allow-edge-to-edge=true).
 For binary rollback remove the new config options from all sections and
 install the verified v3.0-central.2-dev.2 packages. Existing enrollment
 credentials and history remain compatible.
+
+## dev.6 candidate protocol (initial IPv4 stage)
+
+Capability 3 negotiates a bounded list of up to four private interface hints
+and four verified rendezvous observations, with v2 fallback against old
+servers; mixed pairs retain v1/v2 grant format. Host hints are exchanged only
+for authorized same-community pairs, never treated as verified endpoints, and
+are filtered to directly connected RFC1918 subnets at the receiving Edge.
+The actual bound UDP socket port is advertised. Loopback, overlay addresses
+and common tunnel/container interfaces are excluded from host discovery.
+Private overlapping addresses may be probed but cannot carry traffic without
+an authenticated returned challenge. Candidate probes are bounded by the
+existing pair limits and one per candidate per second. The active proven path
+is retained within its class; LAN is preferred when verified. Relay remains
+available on loss and local send failures. Pair keys/sequence persist on grant
+refresh; a v3 pair is no longer bound to one observed mapping. ACL and lease
+rules remain unchanged. JSON path status includes each side's self-reported
+candidate class, not an RTT or application-delivery guarantee.
+
+This is the first stage: routed private prefixes beyond connected subnets,
+per-interface WAN sockets, peer-reflexive unknown source migration, IPv6,
+RTT/loss ranking and throughput/long-duration field validation are not yet
+implemented. The receiver cannot prove a claimed private site membership
+from matching prefixes; only the actual authenticated connectivity check is
+authoritative. P2P remains opt-in and limited to trusted authorized nodes.

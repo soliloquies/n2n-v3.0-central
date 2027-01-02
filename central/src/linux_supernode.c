@@ -15,7 +15,9 @@ typedef struct {
     central_wire_stream stream;
     uint8_t rx[CENTRAL_WIRE_MAX+1];
     central_tx_queue queue;
-    int p2p_capable,p2p_v2;
+    int p2p_capable,p2p_v2,p2p_v3;
+    uint64_t hosts_at;
+    struct sockaddr_in hosts[P2P_HOSTS];
     uint64_t p2p_challenge,p2p_challenge_at;
     struct sockaddr_in p2p_pending;
     uint8_t p2p_secret[32];
@@ -27,7 +29,7 @@ typedef struct {
 typedef struct {
     uint64_t id,gen[2],renew,expires,reported[2];
     uint8_t key[2][32];
-    uint64_t metrics[2][4];int metrics_known[2];
+    uint64_t metrics[2][4];int metrics_known[2];uint8_t path_kind[2];
     struct sockaddr_in endpoint[2];
 } p2p_pair;
 typedef struct {
@@ -167,15 +169,16 @@ static int p2p_eligible(server *s,client *c) {
     return a->edges[i].allow_p2p&&a->communities[a->bindings[i].community-1].allow_p2p;
 }
 static void p2p_hello(server *s,client *c,int v2) {
-    uint8_t payload[42],wire[CENTRAL_WIRE_MAX];
+    uint8_t payload[43],wire[CENTRAL_WIRE_MAX];
     if(!p2p_eligible(s,c)||c->queue.cn>=CENTRAL_CONTROL_SLOTS)return;
     if(!c->p2p_capable){
         if(RAND_bytes(c->p2p_secret,sizeof(c->p2p_secret))!=1)return;
-        c->p2p_capable=1;c->p2p_v2=v2;
+        c->p2p_capable=1;c->p2p_v2=v2!=0;c->p2p_v3=v2==2;
     }
     p2p_put64(payload,c->generation);payload[8]=(uint8_t)(s->cfg->config.p2p_port>>8);
     payload[9]=(uint8_t)s->cfg->config.p2p_port;memcpy(payload+10,c->p2p_secret,32);
-    size_t n=central_wire_encode(CENTRAL_MSG_P2P_HELLO,payload,sizeof(payload),wire,sizeof(wire));
+    payload[42]=3;
+    size_t n=central_wire_encode(CENTRAL_MSG_P2P_HELLO,payload,c->p2p_v3?43:42,wire,sizeof(wire));
     (void)tx_push(&c->queue,wire,n,NULL);
     OPENSSL_cleanse(payload,sizeof(payload));OPENSSL_cleanse(wire,sizeof(wire));
 }
@@ -223,21 +226,40 @@ static int p2p_live_pair(server *s,p2p_pair *p,client *c[2],size_t i[2]) {
     uint64_t t=now_sec();
     for(unsigned j=0;j<2;j++){
         c[j]=p2p_by_generation(s,p->gen[j],&i[j]);
-        if(!c[j]||!c[j]->p2p_capable||!c[j]->p2p_seen||t-c[j]->p2p_seen> P2P_LEASE||t-c[j]->last>P2P_LEASE||
-           !p2p_endpoint_equal(&c[j]->p2p_endpoint,&p->endpoint[j]))return 0;
+        if(!c[j]||!c[j]->p2p_capable||!c[j]->p2p_seen||t-c[j]->p2p_seen> P2P_LEASE||t-c[j]->last>P2P_LEASE)return 0;
     }
-    return p2p_endpoint_scope_compatible(&p->endpoint[0],&p->endpoint[1])&&p2p_pair_allowed(s->cfg->authz,i[0],i[1],s->cfg->config.allow_p2p,s->cfg->config.allow_edge_to_edge);
+    int multi=c[0]->p2p_v3&&c[1]->p2p_v3;
+    if(!multi&&(!p2p_endpoint_equal(&c[0]->p2p_endpoint,&p->endpoint[0])||
+       !p2p_endpoint_equal(&c[1]->p2p_endpoint,&p->endpoint[1])||
+       !p2p_endpoint_scope_compatible(&p->endpoint[0],&p->endpoint[1])))return 0;
+    return p2p_pair_allowed(s->cfg->authz,i[0],i[1],s->cfg->config.allow_p2p,s->cfg->config.allow_edge_to_edge);
 }
 static int p2p_grant(server *s,p2p_pair *p,client *c[2],size_t i[2]) {
-    uint8_t payload[96],wire[CENTRAL_WIRE_MAX];uint64_t expiry=(uint64_t)time(NULL)+P2P_LEASE;
+    uint8_t payload[P2P_GRANT3],wire[CENTRAL_WIRE_MAX];uint64_t expiry=(uint64_t)time(NULL)+P2P_LEASE;
     if(c[0]->queue.cn>=CENTRAL_CONTROL_SLOTS||c[1]->queue.cn>=CENTRAL_CONTROL_SLOTS)return 0;
     for(unsigned j=0;j<2;j++){
         unsigned k=1-j;central_binding *b=&s->cfg->authz->bindings[i[k]];
         p2p_put64(payload,p->id);p2p_put64(payload+8,expiry);
         memcpy(payload+16,b->ip,4);memcpy(payload+20,b->mac,6);
-        memcpy(payload+26,&p->endpoint[k].sin_addr,4);memcpy(payload+30,&p->endpoint[k].sin_port,2);
+        int multi=c[0]->p2p_v3&&c[1]->p2p_v3;
+        p2p_put_endpoint(payload+26,multi?&c[k]->p2p_endpoint:&p->endpoint[k]);
         memcpy(payload+32,p->key[j],32);memcpy(payload+64,p->key[k],32);
-        size_t n=central_wire_encode(CENTRAL_MSG_P2P_GRANT,payload,sizeof(payload),wire,sizeof(wire));
+        memset(payload+96,0,P2P_GRANT3-96);
+        if(multi){
+            uint64_t now=now_sec();
+            /* Private interface reports are unverified hints, shared only within
+             * an already authorized pair. Edge filters to its connected subnets. */
+            for(size_t h=0;h<P2P_HOSTS;h++)if(c[k]->hosts_at&&now-c[k]->hosts_at<=P2P_LEASE&&p2p_private(&c[k]->hosts[h])){
+                uint8_t *v=payload+96+h*7;v[0]=1;p2p_put_endpoint(v+1,&c[k]->hosts[h]);
+            }
+            for(size_t h=0;h<P2P_CANDIDATES;h++){
+                p2p_candidate *pc=&c[k]->candidates[h];
+                if(pc->verified&&now-pc->verified<=P2P_LEASE&&p2p_endpoint_scope_compatible(&c[j]->p2p_endpoint,&pc->endpoint)){
+                    uint8_t *v=payload+96+(P2P_HOSTS+h)*7;v[0]=2;p2p_put_endpoint(v+1,&pc->endpoint);
+                }
+            }
+        }
+        size_t n=central_wire_encode(CENTRAL_MSG_P2P_GRANT,payload,multi?P2P_GRANT3:96,wire,sizeof(wire));
         (void)tx_push(&c[j]->queue,wire,n,NULL);
     }
     OPENSSL_cleanse(payload,sizeof(payload));OPENSSL_cleanse(wire,sizeof(wire));
@@ -330,11 +352,22 @@ static int receive(void *arg,const central_message *m) {
     if(m->type==CENTRAL_MSG_PING) {
         n=central_wire_encode(CENTRAL_MSG_PONG,m->payload,m->length,buf,sizeof(buf));
         (void)enqueue(s,c,buf,n,NULL);
-        if(!memcmp(m->payload,p2p_cap2,8))p2p_hello(s,c,1);
+        if(!memcmp(m->payload,p2p_cap3,8))p2p_hello(s,c,2);
+        else if(!memcmp(m->payload,p2p_cap2,8))p2p_hello(s,c,1);
         else if(!memcmp(m->payload,p2p_cap,8))p2p_hello(s,c,0);
         if(!memcmp(m->payload,"N2V",3)&&m->payload[3]<=99&&m->payload[4]<=99&&m->payload[5]<=99&&m->payload[6]<=99&&m->payload[7]<=99){
             snprintf(c->version,sizeof(c->version),"v%u.%u-central.%u-dev.%u",m->payload[3],m->payload[4],m->payload[5],m->payload[6]);
             c->platform=m->payload[7];
+        }
+        return 1;
+    }
+    if(m->type==CENTRAL_MSG_P2P_HOSTS&&c->p2p_v3&&p2p_eligible(s,c)){
+        uint64_t now=now_sec();
+        if(c->hosts_at&&now-c->hosts_at<1)return 1;
+        c->hosts_at=now;
+        for(size_t h=0;h<P2P_HOSTS;h++){
+            p2p_get_endpoint(&c->hosts[h],m->payload+6*h);
+            if(!p2p_private(&c->hosts[h]))memset(&c->hosts[h],0,sizeof(c->hosts[h]));
         }
         return 1;
     }
@@ -343,7 +376,8 @@ static int receive(void *arg,const central_message *m) {
         for(size_t j=0;j<P2P_MAX_PAIRS;j++)if(s->pairs[j].id==id)
             for(unsigned k=0;k<2;k++)if(s->pairs[j].gen[k]==c->generation){
                 s->pairs[j].reported[k]=m->payload[8]==1?now_sec():0;
-                if(c->p2p_v2&&m->length==41){
+                if(c->p2p_v2&&m->length>=41){
+                    s->pairs[j].path_kind[k]=m->length==42&&c->p2p_v3&&m->payload[41]<=2?m->payload[41]:0;
                     for(size_t z=0;z<4;z++)s->pairs[j].metrics[k][z]=p2p_get64(m->payload+9+8*z);
                     s->pairs[j].metrics_known[k]=1;
                 }
@@ -675,6 +709,10 @@ static void management(server *s,int fd) {
             unsigned long long lease=(unsigned long long)(p->expires>wall?p->expires-wall:0);
             if(json)APP("%s{\"edge_a\":\"%s\",\"edge_b\":\"%s\",\"community\":\"%s\",\"path\":\"%s\",\"lease_seconds\":%llu,\"pair_id\":%llu,\"metrics_source\":\"edge_self_report\"",printed?",":"",c[0]->edge_id,c[1]->edge_id,c[0]->community,ready?"DIRECT_READY":"RELAY_FALLBACK",lease,(unsigned long long)p->id);
             else APP("%s %s %s %s udp %llu",c[0]->edge_id,c[1]->edge_id,c[0]->community,ready?"DIRECT_READY":"RELAY_FALLBACK",lease);
+            if(json){
+                const char *kind[3]={"UNKNOWN","LAN_DIRECT","OBSERVED_DIRECT"};
+                APP(",\"a_candidate_type\":\"%s\",\"b_candidate_type\":\"%s\"",ready?kind[p->path_kind[0]]:"UNKNOWN",ready?kind[p->path_kind[1]]:"UNKNOWN");
+            }
             if(json||wide)for(unsigned k=0;k<2;k++){
                 if(json)APP(",\"%c_metrics\":",k?'b':'a');
                 if(p->metrics_known[k]){

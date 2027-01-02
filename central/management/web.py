@@ -144,7 +144,7 @@ def handler(controller, admin, viewer, origin, queue=None):
                 return
             agent = role.startswith("agent:")
             if agent:
-                if (not queue or self.path not in ("/api/agent/claim", "/api/agent/report", "/api/agent/verify") or
+                if (not queue or self.path not in ("/api/agent/claim", "/api/agent/report", "/api/agent/verify", "/api/agent/heartbeat") or
                         self.headers.get("Origin") is not None or self.headers.get("X-Central-Agent") != "1"):
                     self.send_json(403, {"error": "agent request denied"})
                     return
@@ -175,7 +175,11 @@ def handler(controller, admin, viewer, origin, queue=None):
                     raise Rejected("object required")
                 if agent:
                     identity = role[6:]
-                    result = queue.claim(identity) if self.path.endswith("/claim") else queue.verify_running(identity, body) if self.path.endswith("/verify") else queue.report(identity, body)
+                    operation = {"/api/agent/claim": lambda: queue.claim(identity),
+                                 "/api/agent/verify": lambda: queue.verify_running(identity, body),
+                                 "/api/agent/report": lambda: queue.report(identity, body),
+                                 "/api/agent/heartbeat": lambda: queue.heartbeat(identity, body)}[self.path]
+                    result = operation()
                 elif queue and body.get("action") in ("upgrade-schedule", "upgrade-batch", "upgrade-cancel", "upgrade-review", "upgrade-interrupt"):
                     operation = {"upgrade-schedule": queue.schedule, "upgrade-batch": queue.schedule_batch, "upgrade-cancel": queue.cancel,
                                  "upgrade-review": queue.review, "upgrade-interrupt": queue.interrupt}[body["action"]]

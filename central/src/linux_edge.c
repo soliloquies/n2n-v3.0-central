@@ -4,6 +4,7 @@
 #include "linux_p2p.h"
 #include <linux/if_tun.h>
 #include <net/if.h>
+#include <ifaddrs.h>
 #include <net/if_arp.h>
 #include <sys/ioctl.h>
 
@@ -91,6 +92,13 @@ fail:
     close(fd);errno=saved;return -1;
 }
 typedef struct {
+    struct sockaddr_in endpoint;
+    uint64_t last_ping,ping_seq,previous_ping_seq,previous_ping_at,last_pong;
+    uint8_t kind;
+} edge_path;
+typedef struct {
+    edge_path paths[P2P_PATHS];
+    int multi,selected;
     uint64_t id,expiry,deadline,seq,last_ping,ping_seq,previous_ping_seq,previous_ping_at,last_pong,last_status;
     uint8_t tx_key[32],rx_key[32];
     p2p_replay replay;
@@ -99,7 +107,7 @@ typedef struct {
     struct sockaddr_in endpoint;
 } edge_pair;
 typedef struct {
-    int fd,hello,v2;uint64_t reg_id,reg_seq,last_reg;
+    int fd,hello,v2,v3;uint64_t reg_id,reg_seq,last_reg,last_hosts;
     struct sockaddr_in server;
     uint8_t reg_key[32];
     edge_pair pairs[P2P_EDGE_PAIRS];
@@ -119,8 +127,42 @@ static central_binding p2p_local(const edge_state *e) {
 static int p2p_active(const edge_pair *p) {
     return p->id&&now_sec()<p->deadline&&(uint64_t)time(NULL)<p->expiry;
 }
+static int path_ready(const edge_path *p) {
+    return p->kind&&p->last_pong&&now_sec()-p->last_pong<=P2P_READY;
+}
 static int p2p_ready(const edge_pair *p) {
+    if(p->multi)return p2p_active(p)&&p->selected>=0&&p->selected<(int)P2P_PATHS&&path_ready(&p->paths[p->selected]);
     return p2p_active(p)&&p->last_pong&&now_sec()-p->last_pong<=P2P_READY;
+}
+static int host_interface(const edge_state *e,const struct ifaddrs *i) {
+    if(!i->ifa_addr||!i->ifa_netmask||i->ifa_addr->sa_family!=AF_INET||
+       !(i->ifa_flags&IFF_UP)||(i->ifa_flags&(IFF_LOOPBACK|IFF_POINTOPOINT))||
+       !strncmp(i->ifa_name,"n2nc",4)||!strncmp(i->ifa_name,"docker",6)||
+       !strncmp(i->ifa_name,"veth",4)||!strncmp(i->ifa_name,"tun",3)||
+       !strncmp(i->ifa_name,"tap",3)||!strncmp(i->ifa_name,"virbr",5))return 0;
+    struct sockaddr_in a=*(struct sockaddr_in*)i->ifa_addr;
+    a.sin_port=htons(1);
+    return p2p_private(&a)&&memcmp(&a.sin_addr,e->assignment.ip,4);
+}
+static int local_hosts(const edge_state *e,uint8_t *out,const struct sockaddr_in *target) {
+    struct ifaddrs *list=NULL;
+    struct sockaddr_in bound={0};socklen_t len=sizeof(bound);unsigned n=0;
+    if(getsockname(e->p2p.fd,(struct sockaddr*)&bound,&len)||!bound.sin_port||getifaddrs(&list))return 0;
+    for(struct ifaddrs *i=list;i;i=i->ifa_next){
+        if(!host_interface(e,i))continue;
+        struct sockaddr_in a=*(struct sockaddr_in*)i->ifa_addr;
+        uint32_t mask=((struct sockaddr_in*)i->ifa_netmask)->sin_addr.s_addr;
+        if(bound.sin_addr.s_addr&&bound.sin_addr.s_addr!=a.sin_addr.s_addr)continue;
+        if(target){
+            if(mask&&a.sin_addr.s_addr!=target->sin_addr.s_addr&&
+               (a.sin_addr.s_addr&mask)==(target->sin_addr.s_addr&mask)){
+                freeifaddrs(list);return 1;
+            }
+        }else if(n<P2P_HOSTS){
+            a.sin_port=bound.sin_port;p2p_put_endpoint(out+6*n++,&a);
+        }
+    }
+    freeifaddrs(list);return target?0:(int)n;
 }
 static int p2p_edge_hello(edge_state *e,const uint8_t *v) {
     edge_p2p *p=&e->p2p;
@@ -132,7 +174,7 @@ static int p2p_edge_hello(edge_state *e,const uint8_t *v) {
     p->reg_id=id;p->server.sin_port=htons((uint16_t)port);memcpy(p->reg_key,v+10,32);
     p->hello=1;return 1;
 }
-static int p2p_edge_grant(edge_state *e,const uint8_t *v) {
+static int p2p_edge_grant_ex(edge_state *e,const uint8_t *v,int multi) {
     edge_p2p *p=&e->p2p;edge_pair *slot=NULL;
     uint64_t id=p2p_get64(v),expiry=p2p_get64(v+8),wall=(uint64_t)time(NULL),t=now_sec();
     struct sockaddr_in endpoint={0};endpoint.sin_family=AF_INET;
@@ -147,20 +189,55 @@ static int p2p_edge_grant(edge_state *e,const uint8_t *v) {
     if(!slot||slot->id>id)return 1;
     if(slot->id==id){
         if(expiry<=slot->expiry)return 1;
-        if(memcmp(slot->remote.mac,v+20,6)||!p2p_endpoint_equal(&slot->endpoint,&endpoint)||
+        if(slot->multi!=multi||memcmp(slot->remote.mac,v+20,6)||(!multi&&!p2p_endpoint_equal(&slot->endpoint,&endpoint))||
            CRYPTO_memcmp(slot->tx_key,v+32,32)||CRYPTO_memcmp(slot->rx_key,v+64,32))return 0;
     }else{
         OPENSSL_cleanse(slot,sizeof(*slot));slot->id=id;
         memcpy(slot->remote.ip,v+16,4);memcpy(slot->remote.mac,v+20,6);
         memcpy(slot->tx_key,v+32,32);memcpy(slot->rx_key,v+64,32);slot->endpoint=endpoint;
     }
+    if(multi){
+        edge_path next[P2P_PATHS]={0};int picked=-1;
+        for(size_t i=0;i<P2P_PATHS;i++){
+            const uint8_t *r=v+96+i*7;
+            struct sockaddr_in a;p2p_get_endpoint(&a,r+1);
+            if((r[0]!=1&&r[0]!=2)||!p2p_endpoint_valid(&a))continue;
+            if(r[0]==1&&(!p2p_private(&a)||!local_hosts(e,NULL,&a)))continue;
+            int duplicate=0;
+            for(size_t j=0;j<i;j++)if(next[j].kind&&p2p_endpoint_equal(&next[j].endpoint,&a))duplicate=1;
+            if(duplicate)continue;
+            for(size_t j=0;j<P2P_PATHS;j++)if(slot->paths[j].kind&&p2p_endpoint_equal(&slot->paths[j].endpoint,&a)){
+                next[i]=slot->paths[j];if(slot->multi&&slot->selected==(int)j)picked=(int)i;break;
+            }
+            next[i].endpoint=a;next[i].kind=r[0];
+        }
+        memcpy(slot->paths,next,sizeof(next));slot->multi=1;slot->selected=picked;
+    }
     slot->expiry=expiry;slot->deadline=t+(expiry-wall);return 1;
 }
-static int p2p_send(edge_p2p *p,edge_pair *q,uint8_t type,const uint8_t *body,size_t n) {
+static int p2p_edge_grant(edge_state *e,const uint8_t *v){return p2p_edge_grant_ex(e,v,0);}
+static int p2p_send_to(edge_p2p *p,edge_pair *q,const struct sockaddr_in *to,uint8_t type,const uint8_t *body,size_t n) {
     uint8_t wire[P2P_MAX_PACKET];
     if(!p2p_active(q)||p->fd<0||q->seq==UINT64_MAX)return 0;
     size_t bytes=p2p_seal(wire,sizeof(wire),q->id,++q->seq,type,q->tx_key,body,n);
-    return bytes&&sendto(p->fd,wire,bytes,MSG_DONTWAIT,(struct sockaddr*)&q->endpoint,sizeof(q->endpoint))==(ssize_t)bytes;
+    return bytes&&sendto(p->fd,wire,bytes,MSG_DONTWAIT,(const struct sockaddr*)to,sizeof(*to))==(ssize_t)bytes;
+}
+static int p2p_send(edge_p2p *p,edge_pair *q,uint8_t type,const uint8_t *body,size_t n) {
+    return p2p_send_to(p,q,q->multi&&q->selected>=0?&q->paths[q->selected].endpoint:&q->endpoint,type,body,n);
+}
+static void select_path(edge_pair *q) {
+    if(q->selected>=0&&path_ready(&q->paths[q->selected])) {
+        /* Prefer a verified LAN after initial WAN selection; do not flap
+         * between healthy paths of the same class. */
+        if(q->paths[q->selected].kind==1)return;
+        for(size_t j=0;j<P2P_PATHS;j++)if(q->paths[j].kind==1&&path_ready(&q->paths[j])){
+            q->selected=(int)j;return;
+        }
+        return;
+    }
+    q->selected=-1;
+    for(size_t j=0;j<P2P_PATHS;j++)if(path_ready(&q->paths[j])&&
+       (q->selected<0||q->paths[j].kind<q->paths[q->selected].kind))q->selected=(int)j;
 }
 static void p2p_edge_receive(edge_state *e) {
     uint8_t wire[P2P_MAX_PACKET+1],body[CENTRAL_WIRE_PAYLOAD],type;size_t n;
@@ -176,22 +253,32 @@ static void p2p_edge_receive(edge_state *e) {
     uint64_t id=p2p_get64(wire+4);
     for(size_t i=0;i<P2P_EDGE_PAIRS;i++){
         edge_pair *q=&e->p2p.pairs[i];
-        if(q->id!=id||!p2p_active(q)||!p2p_endpoint_equal(&from,&q->endpoint))continue;
+        if(q->id!=id||!p2p_active(q))continue;
+        edge_path *path=NULL;
+        if(q->multi){
+            for(size_t j=0;j<P2P_PATHS;j++)if(q->paths[j].kind&&p2p_endpoint_equal(&from,&q->paths[j].endpoint)){path=&q->paths[j];break;}
+            if(!path)continue;
+        }else if(!p2p_endpoint_equal(&from,&q->endpoint))continue;
         if(!p2p_open(wire,(size_t)bytes,id,q->rx_key,&q->replay,&type,body,&n))return;
-        if(type==P2P_PING&&n==8)(void)p2p_send(&e->p2p,q,P2P_PONG,body,8);
+        if(type==P2P_PING&&n==8)(void)p2p_send_to(&e->p2p,q,&from,P2P_PONG,body,8);
         else if(type==P2P_PONG&&n==8){
             uint64_t now=now_sec(), echo=p2p_get64(body);
             /* A valid delayed response to the preceding probe is useful
              * within the readiness window. Never accept an unsent or stale
              * echo; the AEAD replay window still applies. */
-            if(echo&&((echo==q->ping_seq&&now>=q->last_ping&&now-q->last_ping<=P2P_READY)||
+            if(path){
+                if(echo&&((echo==path->ping_seq&&now>=path->last_ping&&now-path->last_ping<=P2P_READY)||
+                   (echo==path->previous_ping_seq&&now>=path->previous_ping_at&&now-path->previous_ping_at<=P2P_READY))){
+                    path->last_pong=now;q->probe_rx++;select_path(q);
+                }
+            }else if(echo&&((echo==q->ping_seq&&now>=q->last_ping&&now-q->last_ping<=P2P_READY)||
                 (echo==q->previous_ping_seq&&now>=q->previous_ping_at&&now-q->previous_ping_at<=P2P_READY))){
                 q->last_pong=now;q->probe_rx++;
             }
         }
         else if(type==P2P_DATA){
             central_binding local=p2p_local(e);
-            if(p2p_frame(&q->remote,&local,body,n)&&write(e->tap,body,n)==(ssize_t)n)q->direct_rx++;
+            if((!path||path_ready(path))&&p2p_frame(&q->remote,&local,body,n)&&write(e->tap,body,n)==(ssize_t)n)q->direct_rx++;
         }
         OPENSSL_cleanse(body,sizeof(body));return;
     }
@@ -204,10 +291,25 @@ static void p2p_edge_tick(edge_state *e,central_tx_queue *queue) {
         if(p->reg_seq!=UINT64_MAX&&(p->v2?p2p_proof(wire,"N2P2",p->reg_id,++p->reg_seq,p->reg_key):p2p_register_packet(wire,p->reg_id,++p->reg_seq,p->reg_key)))
             (void)sendto(p->fd,wire,sizeof(wire),MSG_DONTWAIT,(struct sockaddr*)&p->server,sizeof(p->server));
     }
+    if(p->v3&&(!p->last_hosts||t-p->last_hosts>=5)&&queue->cn<CENTRAL_CONTROL_SLOTS){
+        uint8_t hosts[24]={0},wire[CENTRAL_WIRE_MAX];
+        local_hosts(e,hosts,NULL);
+        size_t n=central_wire_encode(CENTRAL_MSG_P2P_HOSTS,hosts,sizeof(hosts),wire,sizeof(wire));
+        if(tx_push(queue,wire,n,NULL))p->last_hosts=t;
+    }
     for(size_t i=0;i<P2P_EDGE_PAIRS;i++){
-        edge_pair *q=&p->pairs[i];uint8_t payload[41],wire[CENTRAL_WIRE_MAX];
+        edge_pair *q=&p->pairs[i];uint8_t payload[42],wire[CENTRAL_WIRE_MAX];
         if(!p2p_active(q))continue;
-        if(!q->last_ping||t-q->last_ping>=1){
+        if(q->multi){
+            select_path(q);
+            for(size_t j=0;j<P2P_PATHS;j++){
+                edge_path *a=&q->paths[j];
+                if(!a->kind||(a->last_ping&&t-a->last_ping<1))continue;
+                a->previous_ping_seq=a->ping_seq;a->previous_ping_at=a->last_ping;
+                a->last_ping=t;a->ping_seq=0;p2p_put64(payload,q->seq+1);
+                if(p2p_send_to(p,q,&a->endpoint,P2P_PING,payload,8)){a->ping_seq=q->seq;q->probe_tx++;}
+            }
+        }else if(!q->last_ping||t-q->last_ping>=1){
             uint64_t next=q->seq+1;
             q->previous_ping_seq=q->ping_seq;q->previous_ping_at=q->last_ping;
             q->last_ping=t;q->ping_seq=0;p2p_put64(payload,next);
@@ -217,7 +319,8 @@ static void p2p_edge_tick(edge_state *e,central_tx_queue *queue) {
             p2p_put64(payload,q->id);payload[8]=(uint8_t)p2p_ready(q);
             p2p_put64(payload+9,q->direct_tx);p2p_put64(payload+17,q->direct_rx);
             p2p_put64(payload+25,q->probe_tx);p2p_put64(payload+33,q->probe_rx);
-            size_t n=central_wire_encode(CENTRAL_MSG_P2P_STATUS,payload,p->v2?41:9,wire,sizeof(wire));
+            payload[41]=q->multi&&q->selected>=0&&p2p_ready(q)?q->paths[q->selected].kind:0;
+            size_t n=central_wire_encode(CENTRAL_MSG_P2P_STATUS,payload,p->v3?42:p->v2?41:9,wire,sizeof(wire));
             if(tx_push(queue,wire,n,NULL))q->last_status=t;
         }
     }
@@ -231,6 +334,7 @@ static int p2p_edge_forward(edge_state *e,const uint8_t *frame,size_t n) {
         if(p2p_send(&e->p2p,q,P2P_DATA,frame,n)){q->direct_tx++;return 1;}
         /* On a local send error stop selecting this path until the next
          * authenticated probe succeeds. Relay this frame immediately. */
+        if(q->multi&&q->selected>=0){q->paths[q->selected].last_pong=0;select_path(q);}
         q->last_pong=0;q->last_status=0;
         return 0;
     }
@@ -269,8 +373,13 @@ static int receive(void *arg,const central_message *m) {
         if(e->pending&&!memcmp(m->payload,e->probe,8)) {e->last_pong=now_sec();e->pending=0;e->consecutive=0;}
         return 1;
     }
-    if(m->type==CENTRAL_MSG_P2P_HELLO)return p2p_edge_hello(e,m->payload);
-    if(m->type==CENTRAL_MSG_P2P_GRANT)return p2p_edge_grant(e,m->payload);
+    if(m->type==CENTRAL_MSG_P2P_HELLO){
+        if(m->length==43&&m->payload[42]!=3)return 0;
+        if(!e->p2p.hello)e->p2p.v3=m->length==43;
+        return p2p_edge_hello(e,m->payload);
+    }
+    if(m->type==CENTRAL_MSG_P2P_GRANT)return m->length==96?p2p_edge_grant(e,m->payload):
+        e->p2p.v3&&p2p_edge_grant_ex(e,m->payload,1);
     if(m->type==CENTRAL_MSG_DATA) {
         if(m->length<14||memcmp(m->payload,e->assignment.mac,6)||
            m->payload[12]!=8||(m->payload[13]!=0&&m->payload[13]!=6))return 0;
@@ -410,8 +519,9 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered,edge_state *pe
             if(tx_push(&queue,tx,txlen,NULL))p[0].events|=POLLOUT;
         }
         /* Separate capability probe from random heartbeat challenge. */
-        if(e.assigned&&!e.p2p.hello&&(!last_cap||t-last_cap>=10)&&queue.cn<CENTRAL_CONTROL_SLOTS){
-            last_cap=t;e.p2p.v2=1;txlen=central_wire_encode(CENTRAL_MSG_PING,p2p_cap2,8,tx,sizeof(tx));
+        if(e.assigned&&!e.p2p.hello&&(!last_cap||t-last_cap>=3)&&queue.cn<CENTRAL_CONTROL_SLOTS){
+            const uint8_t *cap=last_cap?p2p_cap2:p2p_cap3;
+            last_cap=t;e.p2p.v2=1;txlen=central_wire_encode(CENTRAL_MSG_PING,cap,8,tx,sizeof(tx));
             if(tx_push(&queue,tx,txlen,NULL))p[0].events|=POLLOUT;
         }
         r=poll(p,3,!write_wait&&SSL_pending(ssl)?0:250);
