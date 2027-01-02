@@ -56,10 +56,27 @@ int main(int argc,char **argv) {
         usleep(100000);
     }
     CHECK(p2p_ready(&x.p2p.pairs[0])&&p2p_ready(&y.p2p.pairs[0]));
+    /* The real receive routine consumes one datagram per call. A socket
+     * readiness notification may be a probe, not DATA. Deliberately put
+     * an authenticated probe ahead of the data and run the same receive
+     * loop as the Edge until its TAP surrogate becomes readable. */
+    uint8_t probe[8];
+    p2p_put64(probe,x.p2p.pairs[0].seq+1);
+    CHECK(p2p_send(&x.p2p,&x.p2p.pairs[0],P2P_PING,probe,sizeof(probe)));
+    uint64_t tx_before=x.p2p.pairs[0].direct_tx,rx_before=y.p2p.pairs[0].direct_rx;
     CHECK(p2p_edge_forward(&x,frame,sizeof(frame)));
-    struct pollfd fd={y.p2p.fd,POLLIN,0};CHECK(poll(&fd,1,1000)>0);
-    p2p_edge_receive(&y);
-    struct pollfd rd={pipes[0],POLLIN,0};CHECK(poll(&rd,1,1000)>0);
+    CHECK(x.p2p.pairs[0].direct_tx==tx_before+1);
+    struct pollfd fd[2]={{pipes[0],POLLIN,0},{y.p2p.fd,POLLIN,0}};
+    uint64_t deadline=now_sec()+3;
+    int received=0;
+    for(unsigned i=0;i<128&&now_sec()<deadline;i++){
+        int ready=poll(fd,2,100);
+        if(ready<0&&errno==EINTR)continue;
+        CHECK(ready>=0);
+        if(fd[0].revents&POLLIN){received=1;break;}
+        if(fd[1].revents&POLLIN)p2p_edge_receive(&y);
+    }
+    CHECK(received&&y.p2p.pairs[0].direct_rx==rx_before+1);
     CHECK(read(pipes[0],readback,sizeof(readback))==sizeof(readback)&&!memcmp(frame,readback,sizeof(frame)));
     no_data(&b);
     x.p2p.pairs[0].last_status=y.p2p.pairs[0].last_status=0;
