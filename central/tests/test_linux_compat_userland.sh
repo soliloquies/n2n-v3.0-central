@@ -16,7 +16,7 @@ for name in edge supernode ctl keygen; do
         exit 1
     fi
 done
-for name in guard authz wire config routes tls p2p p2p_edge host_info native_update native_worker; do "$tests/test-$name"; done
+for name in guard authz wire config routes tls p2p p2p_edge host_info native_update native_worker; do timeout 60 "$tests/test-$name"; done
 sh "$src/central/tests/test_keygen.sh" "$bin/n2n-central-keygen"
 sh "$src/central/tests/test_startup.sh" "$bin/n2n-central-keygen" "$tests/test-startup"
 sh "$src/central/tests/test_linux_live.sh" "$bin/n2n-central-keygen" "$bin/n2n-central-supernode" "$bin/n2n-central-ctl" "$tests/test-linux_live"

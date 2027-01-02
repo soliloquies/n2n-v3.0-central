@@ -75,7 +75,17 @@ test "${#host}" = 32; test "${#inst}" = 32
 wait_job(){
     local target=$1 state=$2
     for ((i=0;i<450;i++)); do
-        if ctl native-upgrades | grep -q "\"version\":\"$target\",\"state\":\"$state\""; then return 0; fi
+        local jobs
+        jobs=$(ctl native-upgrades) || return 1
+        if grep -Fq "\"version\":\"$target\",\"state\":\"$state\"" <<< "$jobs"; then return 0; fi
+        for terminal in succeeded rolled-back failed recovery-required unknown; do
+            if grep -Fq "\"version\":\"$target\",\"state\":\"$terminal\"" <<< "$jobs"; then
+                printf '%s\n' "$jobs" >&2
+                rpm -q n2n-central >&2 || :
+                /usr/local/sbin/n2n-central-edge --version >&2 || :
+                return 1
+            fi
+        done
         sleep 2
     done
     ctl native-upgrades || :; cat "$d/server.log"; return 1

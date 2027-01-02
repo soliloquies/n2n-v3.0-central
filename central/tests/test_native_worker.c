@@ -21,6 +21,26 @@ int main(void){
     CHECK(up_run(args,result,sizeof(result),3,0)&&!strcmp(result,"native-worker\n"));
     const char *bad[]={"/bin/false",NULL};CHECK(!up_run(bad,NULL,0,3,0));
     const char *slow[]={"/bin/sleep","3",NULL};CHECK(!up_run(slow,NULL,0,1,0));
+    /* Simulate an RPM replacing a running executable at its installed path.
+     * The old inode survives under a temporary pathname; path equality must
+     * not be used to decide whether the original service was restarted. */
+    char dir[]="/tmp/native-proc-XXXXXX";CHECK(mkdtemp(dir));
+    char exe[128],renamed[128];snprintf(exe,sizeof(exe),"%s/worker",dir);
+    snprintf(renamed,sizeof(renamed),"%s/worker;rpm-old",dir);
+    int in=open("/bin/sleep",O_RDONLY),out=open(exe,O_WRONLY|O_CREAT|O_EXCL,0700);CHECK(in>=0&&out>=0);
+    char copy[4096];ssize_t count;
+    while((count=read(in,copy,sizeof(copy)))>0)CHECK(write(out,copy,(size_t)count)==count);
+    CHECK(count==0);close(in);CHECK(!close(out));
+    pid_t child=fork();CHECK(child>=0);
+    if(!child){execl(exe,exe,"30",(char*)NULL);_exit(127);}
+    up_process_identity identity={0};
+    for(unsigned i=0;i<100&&!up_process_path(child,exe);i++){struct timespec delay={0,10000000};nanosleep(&delay,NULL);}
+    CHECK(up_process_path(child,exe)&&up_process_identity_read(child,&identity));
+    CHECK(!rename(exe,renamed)&&!unlink(renamed));
+    CHECK(!up_process_path(child,exe)&&up_process_unchanged(&identity,child));
+    CHECK(!kill(child,SIGTERM));CHECK(waitpid(child,NULL,0)==child);
+    CHECK(!up_process_unchanged(&identity,child));CHECK(!rmdir(dir));
+    puts("Native worker executable identity survives RPM rename/unlink PASS");
     puts("Native worker signature, tamper rejection, unit validation, subprocess bounds PASS");
     return 0;
 }

@@ -10,7 +10,7 @@ static int test_tunnel(server *s,const char *dir,const char *host,const char *in
     char platform[PATH_MAX];snprintf(platform,sizeof(platform),"%s/repository/debian-12-amd64-deb",dir);
     CHECK(!mkdir(platform,0700));
     int platform_fd=native_repo_dir(s->update_repo,"debian-12-amd64-deb");CHECK(platform_fd>=0);
-    const char *versions[]={"v3.0-central.3-dev.8","v3.0-central.3-dev.9"};
+    const char versions[][32]={"v3.0-central.3-dev.8","v3.0-central.3-dev.9"};
     const char *files[]={"package.pkg","package.manifest","package.sig"};
     uint8_t body[2*UPDATE_CHUNK]={0};body[UPDATE_CHUNK]=0x42;
     for(unsigned i=0;i<2;i++){
@@ -25,8 +25,8 @@ static int test_tunnel(server *s,const char *dir,const char *host,const char *in
     strcpy(c->version,versions[0]);strcpy(other->version,versions[0]);
     context x={s,c},y={s,other};central_message cap={CENTRAL_MSG_PING,update_tunnel_cap,8},msg;
     CHECK(receive(&x,&cap)&&receive(&y,&cap)&&c->update_tunnel&&other->update_tunnel);
-    while(tx_pending(&c->queue))tx_pop(&c->queue);
-    while(tx_pending(&other->queue))tx_pop(&other->queue);
+    while(tx_pending(&c->queue)){CHECK(tx_front(&c->queue));tx_pop(&c->queue); }
+    while(tx_pending(&other->queue)){CHECK(tx_front(&other->queue));tx_pop(&other->queue); }
     CHECK(native_schedule(s,host,inst,versions[1],result));
     native_task *t=native_latest(s);CHECK(t&&native_tunnel_job(&t->job));
     uint8_t req[UPDATE_REQ_SIZE]={0};memcpy(req,t->job.id,33);req[33]=0;update_put32(req+34,UPDATE_CHUNK);
@@ -41,7 +41,8 @@ static int test_tunnel(server *s,const char *dir,const char *host,const char *in
     update_put32(req+34,0);native_chunk(s,c,req);CHECK(c->queue.bn==1);
     uint8_t ping[8]={0},wire[CENTRAL_WIRE_MAX];
     size_t n=central_wire_encode(CENTRAL_MSG_PONG,ping,8,wire,sizeof(wire));CHECK(n&&tx_push(&c->queue,wire,n,NULL));
-    CHECK(tx_front(&c->queue)->wire[4]==CENTRAL_MSG_PONG);tx_pop(&c->queue);tx_pop(&c->queue);
+    CHECK(tx_front(&c->queue)->wire[4]==CENTRAL_MSG_PONG);tx_pop(&c->queue);
+    CHECK(tx_front(&c->queue)->wire[4]==CENTRAL_MSG_UPDATE_CHUNK);tx_pop(&c->queue);CHECK(!tx_pending(&c->queue));
     strcpy(t->state,"unknown");native_chunk(s,c,req);CHECK(!c->queue.bn);
     for(unsigned i=0;i<2;i++){
         int v=native_repo_dir(platform_fd,versions[i]);CHECK(v>=0);

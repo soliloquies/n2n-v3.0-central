@@ -24,13 +24,13 @@ static int up_status(const central_update_job *j,const char *state,const char *v
     return 1;
 }
 /* Execute only fixed program/argv; bound runtime and output. No shell. */
-static int up_run(const char *const argv[],char *output,size_t cap,unsigned timeout,int download){
+static int up_run_internal(const char *const argv[],char *output,size_t cap,unsigned timeout,int download,int install_log){
     int pipes[2]={-1,-1};if(output&&(!cap||pipe2(pipes,O_CLOEXEC|O_NONBLOCK)))return 0;
     pid_t p=fork();if(p<0){if(output){close(pipes[0]);close(pipes[1]);}return 0;}
     if(!p){
         (void)setpgid(0,0);
         int null=open("/dev/null",O_RDWR);if(null<0)_exit(127);
-        if(dup2(null,STDIN_FILENO)<0||dup2(output?pipes[1]:null,STDOUT_FILENO)<0)_exit(127);
+        if(dup2(null,STDIN_FILENO)<0||dup2(output?pipes[1]:install_log?STDERR_FILENO:null,STDOUT_FILENO)<0)_exit(127);
         if(output){close(pipes[0]);close(pipes[1]);int flags=fcntl(STDOUT_FILENO,F_GETFL);if(flags<0||fcntl(STDOUT_FILENO,F_SETFL,flags&~O_NONBLOCK)<0)_exit(127);}
         if(null>2)close(null);
         if(download){struct rlimit limit={UP_MAX_FILE,UP_MAX_FILE};if(setrlimit(RLIMIT_FSIZE,&limit))_exit(127);}
@@ -60,7 +60,14 @@ static int up_run(const char *const argv[],char *output,size_t cap,unsigned time
         }
         close(pipes[0]);output[used]=0;
     }
+    if(install_log&&(!ok||!done||!WIFEXITED(status)||WEXITSTATUS(status)!=0)){
+        if(done&&WIFEXITED(status))fprintf(stderr,"native update: package manager exit status %d\n",WEXITSTATUS(status));
+        else fprintf(stderr,"native update: package manager interrupted or timed out\n");
+    }
     return ok&&done&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
+}
+static int up_run(const char *const argv[],char *output,size_t cap,unsigned timeout,int download){
+    return up_run_internal(argv,output,cap,timeout,download,0);
 }
 static const char *up_systemctl(void){return !access("/usr/bin/systemctl",X_OK)?"/usr/bin/systemctl":"/bin/systemctl";}
 static int up_unit_name(const char *unit){
@@ -80,6 +87,24 @@ static int up_process_path(long pid,const char *expected){
     ssize_t n=readlink(path,exe,sizeof(exe)-1);
     return n>0&&n<(ssize_t)sizeof(exe)-1&&(!strcmp(exe,expected)||
         (!strncmp(exe,expected,strlen(expected))&&!strcmp(exe+strlen(expected)," (deleted)")));
+}
+/* RPM may temporarily rename and unlink a replaced executable. Its
+ * /proc/PID/exe spelling is not a stable identifier across the transaction.
+ * Capture the known executable's device/inode before install and require
+ * the same running service PID and executable identity afterwards. */
+typedef struct {long pid;dev_t dev;ino_t ino;} up_process_identity;
+static int up_process_identity_read(long pid,up_process_identity *identity){
+    char path[64];struct stat st;
+    if(pid<=0)return 0;
+    snprintf(path,sizeof(path),"/proc/%ld/exe",pid);
+    if(stat(path,&st)||!S_ISREG(st.st_mode))return 0;
+    identity->pid=pid;identity->dev=st.st_dev;identity->ino=st.st_ino;
+    return 1;
+}
+static int up_process_unchanged(const up_process_identity *before,long pid){
+    up_process_identity current={0};
+    return before->pid==pid&&up_process_identity_read(pid,&current)&&
+        current.dev==before->dev&&current.ino==before->ino;
 }
 /* The official package contains Supernode too. Do not mutate a configured
  * Supernode host or an installation with unknown running Edge instances. */
@@ -227,10 +252,10 @@ static int up_binary_version(const char *version){
 }
 static int up_install(const char *p){
     if(!strcmp(local_host.kind,"deb")){
-        const char *args[]={"/usr/bin/dpkg","--force-confold","-i",p,NULL};return up_run(args,NULL,0,180,0);
+        const char *args[]={"/usr/bin/dpkg","--force-confold","-i",p,NULL};return up_run_internal(args,NULL,0,180,0,1);
     }
     if(!strcmp(local_host.kind,"rpm")){
-        const char *args[]={"/usr/bin/rpm","-U","--oldpackage","--replacepkgs",p,NULL};return up_run(args,NULL,0,180,0);
+        const char *args[]={"/usr/bin/rpm","-U","--oldpackage","--replacepkgs",p,NULL};return up_run_internal(args,NULL,0,180,0,1);
     }
     return 0;
 }
@@ -241,6 +266,7 @@ static int up_batch(const up_journal *j,const char *action){
 }
 static int up_stop(const up_journal *j){
     int ok=up_batch(j,"stop");
+    if(!ok)fprintf(stderr,"native update: systemd stop failed\n");
     for(unsigned i=0;i<j->count;i++)if(up_pid(j->units[i])!=0)ok=0;
     DIR *d=opendir("/proc");if(!d)return 0;struct dirent *ent;
     while((ent=readdir(d))){
@@ -251,7 +277,9 @@ static int up_stop(const up_journal *j){
     closedir(d);return ok;
 }
 static int up_start(const up_journal *j){
-    return up_batch(j,"start");
+    int ok=up_batch(j,"start");
+    if(!ok)fprintf(stderr,"native update: systemd start failed\n");
+    return ok;
 }
 static int up_confirm(const up_journal *j,const char *version){
     unsigned stable=0;uint64_t start=now_sec(),end=start+90;
@@ -364,15 +392,36 @@ static int up_worker(void){
     /* Package scripts must not restart running Edge instances. Linux keeps
        the existing executable mapping until stop; install and validate the
        new on-disk binary before intentionally interrupting forwarding. */
-    long before[UP_UNITS];
-    for(unsigned i=0;i<j.count;i++)before[i]=up_pid(j.units[i]);
-    int installed=up_install(UP_NEW)&&up_metadata(NULL,j.job.target,1)&&up_binary_version(j.job.target);
-    for(unsigned i=0;i<j.count;i++)if(before[i]<=0||up_pid(j.units[i])!=before[i]||!up_process_path(before[i],UP_EDGE))installed=0;
-    if(!installed||!up_stop(&j)||!up_start(&j)){
+    up_process_identity before[UP_UNITS]={0};int installed=1;
+    for(unsigned i=0;i<j.count;i++){
+        long pid=up_pid(j.units[i]);
+        if(pid<=0||!up_process_path(pid,UP_EDGE)||!up_process_identity_read(pid,&before[i])){
+            fprintf(stderr,"native update: could not snapshot unit %s before installation\n",j.units[i]);installed=0;
+        }
+    }
+    if(installed&&!up_install(UP_NEW)){fprintf(stderr,"native update: package manager installation failed\n");installed=0;}
+    if(installed&&!up_metadata(NULL,j.job.target,1)){fprintf(stderr,"native update: installed package metadata mismatch\n");installed=0;}
+    if(installed&&!up_binary_version(j.job.target)){fprintf(stderr,"native update: installed Edge version mismatch\n");installed=0;}
+    for(unsigned i=0;i<j.count;i++)if(!up_process_unchanged(&before[i],up_pid(j.units[i]))){
+        fprintf(stderr,"native update: original process for %s changed during package installation\n",j.units[i]);installed=0;
+    }
+    if(installed)fprintf(stderr,"native update: target installed and verified, original Edge processes unchanged; restarting units\n");
+    if(!installed||!up_stop(&j)){
+        fprintf(stderr,"native update: install or stop verification failed; rolling back\n");
+        rc=up_rollback(&j,platform);goto done;
+    }
+    /* Do not start a replacement while any original mapped process survives
+       under its RPM temporary executable name. */
+    for(unsigned i=0;i<j.count;i++)if(up_process_unchanged(&before[i],before[i].pid)){
+        fprintf(stderr,"native update: original process survived systemd stop; rolling back\n");
+        rc=up_rollback(&j,platform);goto done;
+    }
+    if(!up_start(&j)){
+        fprintf(stderr,"native update: target start failed; rolling back\n");
         rc=up_rollback(&j,platform);goto done;
     }
     up_status(&j.job,"confirming",j.job.target);
-    if(!up_confirm(&j,j.job.target)){rc=up_rollback(&j,platform);goto done;}
+    if(!up_confirm(&j,j.job.target)){fprintf(stderr,"native update: target readiness confirmation failed; rolling back\n");rc=up_rollback(&j,platform);goto done;}
     if(up_status(&j.job,"succeeded",j.job.target)){up_clean();rc=0;}
 done:
     close(lock);return rc;
