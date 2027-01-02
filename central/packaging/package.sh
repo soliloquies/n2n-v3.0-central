@@ -21,7 +21,7 @@ mkdir "$bundle"
 cp -a "$bin"/. "$bundle/"
 cp "$here"/{setup,stop,install}.sh "$bundle/"
 mkdir -p "$bundle/management"
-cp "$here/../management/"{*.py,dashboard.html,README.md,*.example} "$bundle/management/"
+cp "$here/../management/"{*.py,dashboard.html,icon.svg,README.md,*.example} "$bundle/management/"
 (cd "$bundle" && sha256sum management/* >> SHA256SUMS)
 chmod 755 "$bundle"/*.sh
 (cd "$bundle" && sha256sum -c SHA256SUMS && sha256sum setup.sh stop.sh install.sh >> SHA256SUMS)
@@ -87,6 +87,7 @@ cp "$top"/RPMS/x86_64/*.rpm "$out/"
 # Optional management source bundle: no automatic service installation.
 mkdir -p "$work/management"
 cp "$bundle/management/"* "$work/management/"
+install -m 0755 "$here/../management/install-upgrade.sh" "$work/management/"
 (cd "$work/management" && sha256sum * > SHA256SUMS)
 tar -C "$work" -czf "$out/n2n-central-management-3.0.3-dev.$run.tar.gz" management
 (cd "$out" && sha256sum *.rpm *.deb *.tar.gz > SHA256SUMS)

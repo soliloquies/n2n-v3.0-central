@@ -39,6 +39,21 @@ int main(void) {
     }
     struct pollfd p={fds[0],POLLIN,0};CHECK(poll(&p,1,500)>0);
     CHECK(read(fds[0],out,sizeof(out))==sizeof(out)&&!memcmp(frame,out,sizeof(out)));
+    /* Valid delayed PONG for the prior probe (not the latest) restores
+     * readiness, while a stale/unknown echo must not do so. */
+    edge_pair *ap=&a.p2p.pairs[0], *bp=&b.p2p.pairs[0];
+    uint8_t echo[8];ap->last_pong=0;
+    ap->previous_ping_seq=100;ap->previous_ping_at=now_sec();
+    ap->ping_seq=101;ap->last_ping=now_sec();
+    p2p_put64(echo,99);CHECK(p2p_send(&b.p2p,bp,P2P_PONG,echo,8));
+    p2p_edge_receive(&a);CHECK(!p2p_ready(ap));
+    p2p_put64(echo,100);CHECK(p2p_send(&b.p2p,bp,P2P_PONG,echo,8));
+    p2p_edge_receive(&a);CHECK(p2p_ready(ap));
+    /* Invalid socket causes a local send failure; the caller can relay
+     * and the path cannot continue claiming readiness. */
+    int saved_fd=a.p2p.fd;a.p2p.fd=-1;
+    CHECK(!p2p_edge_forward(&a,frame,sizeof(frame))&&!p2p_ready(ap));
+    a.p2p.fd=saved_fd;
     uint64_t old_seq=a.p2p.pairs[0].seq;
     CHECK(grant(&a,&b,0,exp));CHECK(a.p2p.pairs[0].seq==old_seq);
     a.p2p.pairs[0].deadline=now_sec();CHECK(!p2p_edge_forward(&a,frame,sizeof(frame)));

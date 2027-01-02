@@ -41,7 +41,7 @@ standalone bundle installation use a root-owned, non-writable directory:
 
 ```sh
 sudo install -d -m 755 /usr/local/lib/n2n-central/management
-sudo install -m 644 ./*.py ./dashboard.html /usr/local/lib/n2n-central/management/
+sudo install -m 644 ./*.py ./dashboard.html ./icon.svg /usr/local/lib/n2n-central/management/
 sudo install -d -m 700 -o n2n-central -g n2n-central /var/lib/n2n-central/management
 sudo -u n2n-central sh -c 'umask 077; set -C; python3 -c "import secrets; print(secrets.token_hex(32))" > /var/lib/n2n-central/management/admin.token; python3 -c "import secrets; print(secrets.token_hex(32))" > /var/lib/n2n-central/management/viewer.token'
 ```
@@ -207,3 +207,38 @@ Local evidence: nine Python management tests passed, JS syntax and all
 including the p1 regression. The Playwright regression suite additionally
 asserts native History API, hash navigation, reload and filter persistence,
 and browser back. Actual browser CI and production soak are separate gates.
+
+## dev.5 management console
+
+The Key management section (admin, managed configuration required) shows the
+SHA-256 fingerprint of the **public authorization grant**, never the raw grant
+or private enrollment credential. Issue/Add Edge and Rotate use the existing
+validate/apply transaction; the private configuration is returned once after
+the active revision is verified. Disable/Enable changes only the authorization
+flag and preserves the grant. Revoke & delete removes the Edge resource;
+dependent ACLs/routes can cause the validator to reject the change. A disabled
+credential can be re-enabled; deletion and rotation are separate operations.
+Existing direct leases may remain valid until expiration.
+
+The console uses the local icon.svg in the rail and browser tab. Install the
+complete management bundle, not just dashboard.html: web.py and control.py
+must be updated together. Viewers cannot access key inventory or mutate
+configuration. Remote upgrades still require a configured HTTPS agent API,
+explicit operator confirmation, locally approved signed packages and rollback
+artifacts. Edge upgrade actions resolve to the entire registered host; an
+unregistered Edge must be upgraded manually. Mark interrupted only after
+independently confirming the host agent has stopped.
+
+The traffic chart measures browser-observed Supernode counters, not historical
+end-to-end throughput. P2P topology is based on real registration/lease data,
+not the design prototype's mock values. A live multi-WAN soak, physical NAT
+traversal and signed remote installation/rollback are still field acceptance
+items. No arbitrary remote commands or plaintext credential inventory are
+introduced.
+
+For an existing standard dev.4 management service, extract the independently
+checksummed dev.5 management tarball and run `bash install-upgrade.sh --check`,
+then `sudo bash install-upgrade.sh` from its management directory. It backs up
+and replaces the Web files only and restarts only the Web unit; use the full
+core package to enable the new P2P code. The independent management installer
+refuses unrelated helper-module versions or a nonstandard service path.

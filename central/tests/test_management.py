@@ -80,9 +80,29 @@ class Management(unittest.TestCase):
         self.assertEqual((self.state/"previous-edges.conf").read_bytes(),CONFIG)
         sanitized=self.c.read("configuration")
         self.assertNotIn("nca1.fake",json.dumps(sanitized))
+        edge=next(r for r in sanitized["resources"] if r["kind"]=="edge")
+        self.assertEqual(edge["key_fingerprint"],digest(b"nca1.fake"))
         self.assertNotIn("nca1.fake",json.dumps(self.c.read("audit")))
         with self.assertRaises(Rejected):
             self.c.mutate(self.body())
+    def test_key_lifecycle(self):
+        body=self.body()
+        body["fields"]={"enabled":False}
+        self.c.mutate(body)
+        self.assertIn(b"enabled=false",self.edges.read_bytes())
+        fingerprint=next(r for r in self.c.read("configuration")["resources"] if r["kind"]=="edge")["key_fingerprint"]
+        self.assertEqual(fingerprint,digest(b"nca1.fake"))
+        body.update(revision=self.active,verb="rotate",fields={})
+        with mock.patch.object(self.c,"generation",return_value=("nca1.new","key=nce1.test")):
+            preview=self.c.mutate(dict(body,action="preview"))
+            self.assertNotIn("edge_config",preview)
+            self.assertEqual(self.c.mutate(body)["edge_config"],"key=nce1.test")
+        self.assertNotIn("nca1.fake",self.edges.read_text())
+        self.assertNotIn("nce1.test",json.dumps(self.c.read("audit")))
+        self.assertNotIn("nce1.test",json.dumps(self.c.read("configuration")))
+        body.update(revision=self.active,verb="delete")
+        self.c.mutate(body)
+        self.assertNotIn("[edge:one]",self.edges.read_text())
     def test_explicit_reject_rollback(self):
         self.fail=True
         with self.assertRaises(Rejected):
@@ -176,6 +196,7 @@ class Management(unittest.TestCase):
         self.assertEqual(status,200)
         csrf=session["csrf"]
         self.assertEqual(request(None,"GET","/api/session")[0],401)
+        self.assertEqual(request("viewer","GET","/api/configuration")[0],403)
         self.assertEqual(request("viewer","POST","/api/operation",self.body(),csrf,"http://test")[0],403)
         self.assertEqual(request("admin","POST","/api/operation",self.body(),csrf,"http://other")[0],403)
         self.assertEqual(request("admin","POST","/api/operation",self.body(),None,"http://test")[0],403)

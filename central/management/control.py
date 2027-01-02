@@ -255,8 +255,12 @@ class Controller:
             result = []
             for kind, ident, lines in sections:
                 fields = values(lines)
-                fields.pop("key", None)
-                result.append({"kind": kind, "id": ident, "fields": fields})
+                grant = fields.pop("key", None)
+                resource = {"kind": kind, "id": ident, "fields": fields}
+                if kind == "edge":
+                    # Public authorization grant fingerprint, never raw grant or enrollment token.
+                    resource["key_fingerprint"] = digest(grant.encode()) if grant else None
+                result.append(resource)
             return {"revision": digest(data), "active_revision": self.call("config-revision"),
                     "resources": result}
         if key == "audit":

@@ -30,6 +30,7 @@ def token_read(path):
 
 def handler(controller, admin, viewer, origin, queue=None):
     page = Path(__file__).with_name("dashboard.html").read_bytes()
+    icon = Path(__file__).with_name("icon.svg").read_bytes()
     csrf = secrets.token_urlsafe(32)
     origin_parts = urlsplit(origin)
     host = origin_parts.netloc
@@ -50,7 +51,7 @@ def handler(controller, admin, viewer, origin, queue=None):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
             if status == 401:
                 self.send_header("WWW-Authenticate", 'Basic realm="n2n-central"')
             self.end_headers()
@@ -87,6 +88,15 @@ def handler(controller, admin, viewer, origin, queue=None):
             else:
                 self.send_json(503, {"error": "management operation unavailable"})
         def do_GET(self):
+            path = urlsplit(self.path).path
+            # Public, fixed branding asset only; avoid a second Basic-auth
+            # challenge when browsers fetch their tab icon without credentials.
+            if path in ("/icon.svg", "/favicon.ico"):
+                if self.headers.get("Host") != host:
+                    self.send_json(403, {"error": "unexpected Host"})
+                else:
+                    self.response(200, icon, "image/svg+xml")
+                return
             role = self.role()
             if not role:
                 return

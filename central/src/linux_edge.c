@@ -91,7 +91,7 @@ fail:
     close(fd);errno=saved;return -1;
 }
 typedef struct {
-    uint64_t id,expiry,deadline,seq,last_ping,ping_seq,last_pong,last_status;
+    uint64_t id,expiry,deadline,seq,last_ping,ping_seq,previous_ping_seq,previous_ping_at,last_pong,last_status;
     uint8_t tx_key[32],rx_key[32];
     p2p_replay replay;
     uint64_t direct_tx,direct_rx,probe_tx,probe_rx;
@@ -179,7 +179,16 @@ static void p2p_edge_receive(edge_state *e) {
         if(q->id!=id||!p2p_active(q)||!p2p_endpoint_equal(&from,&q->endpoint))continue;
         if(!p2p_open(wire,(size_t)bytes,id,q->rx_key,&q->replay,&type,body,&n))return;
         if(type==P2P_PING&&n==8)(void)p2p_send(&e->p2p,q,P2P_PONG,body,8);
-        else if(type==P2P_PONG&&n==8&&p2p_get64(body)==q->ping_seq){q->last_pong=now_sec();q->probe_rx++;}
+        else if(type==P2P_PONG&&n==8){
+            uint64_t now=now_sec(), echo=p2p_get64(body);
+            /* A valid delayed response to the preceding probe is useful
+             * within the readiness window. Never accept an unsent or stale
+             * echo; the AEAD replay window still applies. */
+            if(echo&&((echo==q->ping_seq&&now>=q->last_ping&&now-q->last_ping<=P2P_READY)||
+                (echo==q->previous_ping_seq&&now>=q->previous_ping_at&&now-q->previous_ping_at<=P2P_READY))){
+                q->last_pong=now;q->probe_rx++;
+            }
+        }
         else if(type==P2P_DATA){
             central_binding local=p2p_local(e);
             if(p2p_frame(&q->remote,&local,body,n)&&write(e->tap,body,n)==(ssize_t)n)q->direct_rx++;
@@ -199,8 +208,10 @@ static void p2p_edge_tick(edge_state *e,central_tx_queue *queue) {
         edge_pair *q=&p->pairs[i];uint8_t payload[41],wire[CENTRAL_WIRE_MAX];
         if(!p2p_active(q))continue;
         if(!q->last_ping||t-q->last_ping>=1){
-            q->last_ping=t;q->ping_seq=q->seq+1;p2p_put64(payload,q->ping_seq);
-            if(p2p_send(p,q,P2P_PING,payload,8))q->probe_tx++;
+            uint64_t next=q->seq+1;
+            q->previous_ping_seq=q->ping_seq;q->previous_ping_at=q->last_ping;
+            q->last_ping=t;q->ping_seq=0;p2p_put64(payload,next);
+            if(p2p_send(p,q,P2P_PING,payload,8)){q->ping_seq=next;q->probe_tx++;}
         }
         if((!q->last_status||t-q->last_status>=2)&&queue->cn<CENTRAL_CONTROL_SLOTS){
             p2p_put64(payload,q->id);payload[8]=(uint8_t)p2p_ready(q);
@@ -218,6 +229,9 @@ static int p2p_edge_forward(edge_state *e,const uint8_t *frame,size_t n) {
         edge_pair *q=&e->p2p.pairs[i];
         if(!p2p_ready(q)||!p2p_frame(&local,&q->remote,frame,n))continue;
         if(p2p_send(&e->p2p,q,P2P_DATA,frame,n)){q->direct_tx++;return 1;}
+        /* On a local send error stop selecting this path until the next
+         * authenticated probe succeeds. Relay this frame immediately. */
+        q->last_pong=0;q->last_status=0;
         return 0;
     }
     return 0;
