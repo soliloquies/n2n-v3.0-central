@@ -5,18 +5,28 @@ test "${CENTRAL_DISPOSABLE_VM:-0}" = 1
 test "$(id -u)" = 0
 test -c /dev/net/tun
 p8=$(realpath "$1"); p9=$(realpath "$2"); p10=$(realpath "$3"); bin=$(realpath "$4")
+umask 077
 d=$(mktemp -d)
 cleanup() {
     systemctl stop n2n-central-edge@management n2n-central-edge@business n2n-central-native-update.path || :
     journalctl -u n2n-central-native-update.service -u n2n-central-edge@management -u n2n-central-edge@business --no-pager -n 120 || :
-    if [[ -n "${server:-}" ]]; then kill "$server" || :; wait "$server" || :; fi
+    if [[ -n "${server:-}" ]]; then kill "$server" 2>/dev/null || :; wait "$server" || :; fi
+    if [[ -f "$d/server.log" ]]; then cat "$d/server.log"; fi
     rm -rf "$d"
 }
 trap cleanup EXIT
 systemctl stop n2n-central-edge@management n2n-central-edge@business n2n-central-supernode
 systemctl disable n2n-central-supernode
 mv /etc/n2n-central/supernode.conf "$d/original.conf"
-cp "$d/original.conf" "$d/server.conf"
+# The original files are owned by the unprivileged systemd Supernode.
+# Our test server runs as root: copy its inputs into a private root-owned
+# directory rather than weakening central_private_read's ownership checks.
+install -m 600 /etc/n2n-central/server.key "$d/server.key"
+install -m 600 /etc/n2n-central/edges.conf "$d/edges.conf"
+sed -e "s|^server-key-file=.*|server-key-file=$d/server.key|" \
+    -e "s|^edge-config=.*|edge-config=$d/edges.conf|" \
+    "$d/original.conf" > "$d/server.conf"
+"$bin/n2n-central-supernode" --config "$d/server.conf" --check-config
 mkdir -m 700 "$d/repo" "$d/tasks"
 openssl genrsa -out "$d/test-private.pem" 2048
 openssl rsa -in "$d/test-private.pem" -pubout -out "$d/public.pem"
@@ -37,6 +47,14 @@ done
     --native-state-dir "$d/tasks" --native-repository "$d/repo" > "$d/server.log" 2>&1 &
 server=$!
 ctl(){ "$bin/n2n-central-ctl" --socket "$d/control.sock" "$@"; }
+# Fail immediately with startup diagnostics, instead of waiting three minutes
+# for services which cannot connect to an exited test Supernode.
+for ((i=0;i<30;i++)); do
+    kill -0 "$server" || { cat "$d/server.log"; exit 1; }
+    if ctl status; then break; fi
+    sleep 1
+done
+ctl status
 systemctl enable n2n-central-native-update.service
 systemctl enable n2n-central-native-update.path
 systemctl start n2n-central-native-update.path
@@ -47,7 +65,7 @@ wait_ready() {
         if ctl status | grep -q 'online=2' && [[ $(ctl list --json | grep -o '"native_upgrade":true' | wc -l) = 2 ]]; then return 0; fi
         sleep 2
     done
-    ctl list --json; cat "$d/server.log"; return 1
+    ctl list --json || :; /usr/local/sbin/n2n-central-edge --native-status || :; cat "$d/server.log"; return 1
 }
 wait_ready
 identity=$(/usr/local/sbin/n2n-central-edge --native-status)
@@ -60,7 +78,7 @@ wait_job(){
         if ctl native-upgrades | grep -q "\"version\":\"$target\",\"state\":\"$state\""; then return 0; fi
         sleep 2
     done
-    ctl native-upgrades; cat "$d/server.log"; return 1
+    ctl native-upgrades || :; cat "$d/server.log"; return 1
 }
 ctl native-upgrade "$host" "$inst" v3.0-central.3-dev.9 | grep '^OK job='
 wait_job v3.0-central.3-dev.9 succeeded
