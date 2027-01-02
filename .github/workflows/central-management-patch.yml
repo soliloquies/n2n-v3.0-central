@@ -1,0 +1,68 @@
+name: Central Management dev.6-p1 delivery
+on:
+  push:
+    branches: [management-dev6-p1]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: central-management-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core keygen and authorized enrollment regression
+        run: |
+          cmake -S central -B central-build -DCMAKE_BUILD_TYPE=Debug
+          cmake --build central-build -j2
+          CENTRAL_TEST_BINARY_DIR="$PWD/central-build" python3 central/tests/test_management.py
+          python3 central/tests/test_upgrade_verifier.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Browser workflow
+        run: |
+          npm install --no-save --ignore-scripts playwright@1.51.1
+          npx playwright install --with-deps chromium
+          node central/tests/test_dashboard.cjs
+      - name: Generate independent Web management package
+        run: |
+          mkdir -p bundle/management dist
+          cp central/management/{*.py,dashboard.html,icon.svg,README.md,*.example,install-upgrade.sh} bundle/management/
+          (cd bundle/management && sha256sum * > SHA256SUMS && bash install-upgrade.sh --check && python3 -m compileall -q . && rm -rf __pycache__)
+          tar -C bundle -czf dist/n2n-central-management-3.0.3-dev.6-p1.tar.gz management
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: management-dev6-p1-tested
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: test
+    if: github.repository == 'soliloquies/n2n-v3.0-central' && github.ref == 'refs/heads/management-dev6-p1'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: management-dev6-p1-tested
+      - name: Promote exact tested Web-only patch
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          base=32486668d260774b7f102a7037fbd34ae7a4ef12
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/management-dev6-p1" --jq .object.sha)" = "$GITHUB_SHA"
+          main="$(gh api "$repo/git/ref/heads/main" --jq .object.sha)"
+          test "$main" = "$base" || test "$main" = "$GITHUB_SHA"
+          test "$(gh api "$repo/compare/$base...$GITHUB_SHA" --jq .status)" = ahead
+          tag=v3.0-central.3-dev.6-web.1
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "Release exists"; exit 1; fi
+          if [ "$main" = "$base" ]; then gh api --method PATCH "$repo/git/refs/heads/main" -f sha="$GITHUB_SHA" -F force=false; fi
+          gh release create "$tag" n2n-central-management-3.0.3-dev.6-p1.tar.gz SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "dev.6 Web management patch 1" --notes "Independent Web-only upgrade: HTTPS-managed host registry, one-use enrollment, bootstrap scripts, approved fixed-project GitHub release catalog and signed package delivery. Tests use real HTTPS and signed package fixtures but simulate privileged installation; disposable host acceptance still required. Core version remains dev.6. Commit: $GITHUB_SHA."
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -212,6 +212,13 @@ class Management(unittest.TestCase):
             self.assertEqual(q.report("h",{"id":a["id"],"state":"succeeded"})["state"],"succeeded")
     @unittest.skipUnless(shutil.which("dpkg-deb"),"native Debian metadata tool required")
     def test_https_web_to_agent_signed_upgrade_and_rollback(self):
+        self._https_upgrade(False)
+
+    @unittest.skipUnless(shutil.which("dpkg-deb"),"native Debian metadata tool required")
+    def test_managed_enrollment_catalog_upgrade_and_rollback(self):
+        self._https_upgrade(True)
+
+    def _https_upgrade(self, managed):
         # Real HTTPS/authentication, signed actual deb archives, metadata check,
         # queue and agent. Only privileged systemctl/dpkg installation simulated.
         root=self.root
@@ -219,7 +226,7 @@ class Management(unittest.TestCase):
         agents=root/"agents.json"
         agents.write_text(json.dumps({"h":{"token":"x"*40,"edges":["one"],"arch":"amd64","kind":"deb"}}))
         agents.chmod(0o600)
-        q=UpgradeQueue(self.c,agents)
+        q=UpgradeQueue(self.c,None,"https://test") if managed else UpgradeQueue(self.c,agents)
         private=root/"signing.pem"; public=root/"public.pem"
         def openssl(*args):
             subprocess.run(["openssl"]+list(map(str,args)),check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -246,6 +253,18 @@ class Management(unittest.TestCase):
         except OSError as exc:
             self.skipTest("loopback sockets unavailable: "+str(exc))
         origin="https://127.0.0.1:"+str(server.server_port)
+        if managed:
+            q.origin=origin
+            from release_catalog import package_info,REPO
+            def fake_release(url,limit):
+                for v,item in approved.items():
+                    filename,_=package_info(v,"deb","amd64")
+                    prefix=REPO+v+"/"
+                    raw=Path(item["package"]).read_bytes()
+                    if url==prefix+"SHA256SUMS":return (hashlib.sha256(raw).hexdigest()+"  "+filename+"\n").encode()
+                    if url==prefix+filename:return raw
+                raise AssertionError("unexpected release request "+url)
+            q.catalog.fetch=fake_release
         server.RequestHandlerClass=handler(self.c,b"a"*40,b"b"*40,origin,q)
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(str(cert),str(tlskey))
         server.socket=ctx.wrap_socket(server.socket,server_side=True)
@@ -266,9 +285,8 @@ class Management(unittest.TestCase):
                 raise subprocess.CalledProcessError(1,args)
             return ""
         (root/"agent").mkdir(mode=0o700)
-        agent=Agent({"host":"h","origin":origin,"token":"x"*40,"kind":"deb","arch":"amd64",
-                     "edge_units":[unit],"public_key":str(public),"ca_file":str(cert),"approved_releases":approved},
-                    root/"agent",runner)
+        config={"host":"h","origin":origin,"token":"x"*40,"kind":"deb","arch":"amd64",
+                     "edge_units":[unit],"public_key":str(public),"ca_file":str(cert),"approved_releases":approved}
         def browser(method,path,body=None,csrf=None,role="admin"):
             headers={"Authorization":"Basic "+base64.b64encode((role+":"+("a" if role=="admin" else "b")*40).encode()).decode()}
             if body is not None:headers.update({"Origin":origin,"X-Central-CSRF":csrf or "", "Content-Type":"application/json"})
@@ -277,12 +295,42 @@ class Management(unittest.TestCase):
                 conn.request(method,path,json.dumps(body) if body is not None else None,headers)
                 res=conn.getresponse();return res.status,json.loads(res.read())
             finally:conn.close()
-        agent.heartbeat()
         csrf=browser("GET","/api/session")[1]["csrf"]
+        if managed:
+            def action(body,role="admin"):
+                return browser("POST","/api/operation",body,csrf,role)
+            registration={"action":"agent-register","host":"h","edges":["one"],"units":[unit],"arch":"amd64","kind":"deb","confirm":True}
+            self.assertEqual(action(registration,"viewer")[0],403)
+            self.assertEqual(action(dict(registration,edges=["missing"]))[0],409)
+            code,issued=action(registration);self.assertEqual(code,200)
+            self.assertIn("CENTRAL_BOOTSTRAP_PY",issued["bootstrap"])
+            script=issued["bootstrap"];self.assertNotIn("curl -k",script)
+            subprocess.run(["sh","-n"],input=script.encode(),check=True)
+            compile(script.split("<<'CENTRAL_BOOTSTRAP_PY'\n",1)[1].rsplit("\nCENTRAL_BOOTSTRAP_PY",1)[0],"bootstrap.py","exec")
+            embedded=script.split("base64.b64decode('",1)[1].split("'",1)[0]
+            bootstrap=json.loads(base64.b64decode(embedded))
+            self.assertEqual(bootstrap["config"]["host"],"h")
+            self.assertEqual(action(dict(registration,host="other"))[0],409)
+            self.assertEqual(browser("GET","/api/upgrade-hosts")[1][0]["agent_state"],"pending")
+            pending=bootstrap["config"]["token"]
+            config.update(token=pending,central_managed=True,approved_releases={},public_key=str(q.catalog.public))
+            agent=Agent(config,root/"agent",runner)
+            with self.assertRaises(OSError): agent.request("claim",{})
+            token=agent.request("enroll",{})["token"]
+            with self.assertRaises(OSError): agent.request("enroll",{})
+            config["token"]=token
+            for v in (old,new):
+                code,preview=action({"action":"release-preview","version":v,"kind":"deb","arch":"amd64"});self.assertEqual(code,200)
+                self.assertEqual(action(dict(preview,action="release-approve",sha256="0"*64,confirm=True))[0],409)
+                self.assertEqual(action(dict(preview,action="release-approve",confirm=True))[0],200)
+            self.assertEqual(len(browser("GET","/api/upgrade-releases")[1]),2)
+            self.assertEqual(len(UpgradeQueue(self.c,None,origin).agents),1)
+        agent=Agent(config,root/"agent",runner)
+        agent.heartbeat()
         inventory=browser("GET","/api/upgrade-hosts")[1][0]
         self.assertEqual(inventory["installed_version"],old)
         self.assertEqual(inventory["agent_state"],"ready")
-        self.assertNotIn("x"*40,json.dumps(inventory))
+        self.assertNotIn(config["token"],json.dumps(inventory))
         def queue(v):
             return browser("POST","/api/operation",{"action":"upgrade-schedule","host":"h","version":v,"confirm":True},csrf)
         self.assertEqual(queue(old)[0],409)
@@ -305,6 +353,16 @@ class Management(unittest.TestCase):
         self.assertEqual(actual["version"],old)
         self.assertFalse(agent.marker.exists())
         self.assertEqual(sum(c[:2]==["dpkg","-i"] for c in calls),4)
+        if managed:
+            self.assertEqual(action({"action":"agent-toggle","host":"h","enabled":False,"confirm":True})[0],200)
+            with self.assertRaises(OSError): agent.heartbeat()
+            self.assertEqual(action({"action":"agent-toggle","host":"h","enabled":True,"confirm":True})[0],200)
+            agent.heartbeat()
+            code,rotated=action({"action":"agent-rotate","host":"h","confirm":True});self.assertEqual(code,200)
+            with self.assertRaises(OSError): agent.heartbeat()
+            self.assertEqual(browser("GET","/api/upgrade-hosts")[1][0]["agent_state"],"pending")
+            self.assertEqual(action({"action":"agent-remove","host":"h","confirm":True})[0],200)
+            self.assertEqual(browser("GET","/api/upgrade-hosts")[1],[])
 
     def test_http_roles_csrf(self):
         # Real loopback HTTP socket, fake local management transport.

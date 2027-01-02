@@ -18,6 +18,8 @@ from urllib.request import Request, build_opener, HTTPSHandler, HTTPRedirectHand
 from control import private_read, private_dir, atomic_write, name, Rejected
 from verify_upgrade import verify
 from upgrades import VERSION as RELEASE_VERSION
+from release_catalog import package_info
+from verify_upgrade import MAX_PACKAGE
 
 EDGE_UNIT = re.compile(r"n2n-central-edge(?:@[A-Za-z0-9_.-]{1,63})?\.service\Z")
 VERSION = re.compile(r"Version: (v[^\s]+)")
@@ -94,8 +96,28 @@ class Agent:
             raise Rejected("running Edge units differ from locally approved host inventory")
         return sorted(active)
 
+    def managed_artifact(self,version,directory):
+        filename,native=package_info(version,self.kind,self.arch)
+        result=self.request("artifact",{"version":version})
+        directory.mkdir(mode=0o700)
+        manifest=directory/"manifest.json";signature=directory/"manifest.sig";package=directory/filename
+        manifest.write_bytes(base64.b64decode(result["manifest"],validate=True))
+        signature.write_bytes(base64.b64decode(result["signature"],validate=True))
+        req=Request(self.origin+"/api/agent/package",data=json.dumps({"version":version}).encode(),headers={"Authorization":self.auth,"Content-Type":"application/json","X-Central-Agent":"1"},method="POST")
+        with self.opener.open(req,timeout=30) as response, package.open("xb") as out:
+            if response.headers.get_content_type()!="application/octet-stream":
+                raise Rejected("invalid package response")
+            count=0
+            while True:
+                chunk=response.read(1024*1024)
+                if not chunk:break
+                count+=len(chunk)
+                if count>MAX_PACKAGE:raise Rejected("package exceeds size limit")
+                out.write(chunk)
+        return {"manifest":str(manifest),"signature":str(signature),"package":str(package),"package_version":native}
+
     def artifact(self, version, directory):
-        item = self.config["approved_releases"].get(version)
+        item = self.managed_artifact(version,directory) if self.config.get("central_managed") else self.config["approved_releases"].get(version)
         if not item:
             raise Rejected("target or rollback version not locally approved")
         for key in ("manifest", "signature", "package"):
@@ -188,8 +210,10 @@ class Agent:
             self.marker.unlink()
 
     def heartbeat(self):
-        self.request("heartbeat",{"version":self.installed_version(),
-                                  "approved":list(self.config["approved_releases"])})
+        approved=self.request("catalog",{}) if self.config.get("central_managed") else list(self.config["approved_releases"])
+        if not isinstance(approved,list) or len(approved)>32 or any(not isinstance(v,str) or not RELEASE_VERSION.fullmatch(v) for v in approved):
+            raise Rejected("invalid catalog response")
+        self.request("heartbeat",{"version":self.installed_version(),"approved":approved})
 
     def once(self):
         # Persistent marker prevents duplicate installs after process crash.

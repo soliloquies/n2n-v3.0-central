@@ -72,10 +72,9 @@ def handler(controller, admin, viewer, origin, queue=None):
             if viewer and hmac.compare_digest(b"viewer:" + viewer, supplied):
                 return "viewer"
             if queue and supplied.startswith(b"agent-"):
-                for identity, data in queue.agents.items():
-                    expected = ("agent-"+identity+":"+data["token"]).encode("ascii")
-                    if hmac.compare_digest(expected, supplied):
-                        return "agent:"+identity
+                identity=queue.auth(supplied)
+                if identity:
+                    return identity
             # Bound authentication attempts, without trusting spoofable forwarded IP.
             time.sleep(.15)
             self.send_json(401, {"error": "authentication required"})
@@ -100,7 +99,7 @@ def handler(controller, admin, viewer, origin, queue=None):
             role = self.role()
             if not role:
                 return
-            if role.startswith("agent:"):
+            if role.startswith(("agent:","enroll:")):
                 self.send_json(403, {"error":"agent access limited to task endpoints"})
                 return
             path = urlsplit(self.path).path
@@ -112,6 +111,7 @@ def handler(controller, admin, viewer, origin, queue=None):
                                      "enrollment_enabled": role == "admin" and bool(controller.edges and controller.identity and controller.state),
                                      **({"enrollment_server": controller.enrollment_server or ""} if role == "admin" else {}),
                                      "upgrades_enabled": role == "admin" and queue is not None,
+                                     "agent_management": role == "admin" and queue is not None and queue.catalog is not None,
                                      **({"csrf": csrf} if role == "admin" else {})})
             elif path in ("/api/route-get","/api/acl-test"):
                 try:
@@ -120,12 +120,12 @@ def handler(controller, admin, viewer, origin, queue=None):
                     self.failure(exc)
             elif path.startswith("/api/"):
                 key = path[5:]
-                if key in ("configuration", "audit", "upgrades", "upgrade-hosts") and role != "admin":
+                if key in ("configuration", "audit", "upgrades", "upgrade-hosts", "upgrade-releases") and role != "admin":
                     self.send_json(403, {"error": "admin required"})
                     return
-                if key in ("upgrades", "upgrade-hosts") and queue:
+                if key in ("upgrades", "upgrade-hosts", "upgrade-releases") and queue:
                     try:
-                        self.send_json(200, queue.records() if key == "upgrades" else queue.inventory())
+                        self.send_json(200, queue.records() if key == "upgrades" else queue.inventory() if key=="upgrade-hosts" else queue.catalog.records() if queue.catalog else [])
                     except (OSError, ValueError) as exc:
                         self.failure(exc)
                     return
@@ -142,9 +142,10 @@ def handler(controller, admin, viewer, origin, queue=None):
             role = self.role()
             if not role:
                 return
-            agent = role.startswith("agent:")
+            agent = role.startswith(("agent:","enroll:"))
             if agent:
-                if (not queue or self.path not in ("/api/agent/claim", "/api/agent/report", "/api/agent/verify", "/api/agent/heartbeat") or
+                allowed=("/api/agent/enroll",) if role.startswith("enroll:") else ("/api/agent/claim","/api/agent/report","/api/agent/verify","/api/agent/heartbeat","/api/agent/catalog","/api/agent/artifact","/api/agent/package")
+                if (not queue or self.path not in allowed or
                         self.headers.get("Origin") is not None or self.headers.get("X-Central-Agent") != "1"):
                     self.send_json(403, {"error": "agent request denied"})
                     return
@@ -174,12 +175,22 @@ def handler(controller, admin, viewer, origin, queue=None):
                 if not isinstance(body, dict):
                     raise Rejected("object required")
                 if agent:
-                    identity = role[6:]
+                    identity = role.split(":",1)[1]
+                    if role.startswith("enroll:"):
+                        self.send_json(200,queue.enroll(identity));return
+                    if self.path=="/api/agent/package":
+                        self.response(200,queue.package(identity,body),"application/octet-stream");return
                     operation = {"/api/agent/claim": lambda: queue.claim(identity),
                                  "/api/agent/verify": lambda: queue.verify_running(identity, body),
                                  "/api/agent/report": lambda: queue.report(identity, body),
-                                 "/api/agent/heartbeat": lambda: queue.heartbeat(identity, body)}[self.path]
+                                 "/api/agent/heartbeat": lambda: queue.heartbeat(identity, body),
+                                 "/api/agent/catalog": lambda: queue.approved(identity),
+                                 "/api/agent/artifact": lambda: queue.artifact(identity,body)}[self.path]
                     result = operation()
+                elif queue and queue.catalog and body.get("action") in ("agent-register","agent-rotate","agent-remove","agent-toggle","release-preview","release-approve"):
+                    operation={"agent-register":queue.register,"agent-rotate":queue.rotate,"agent-remove":queue.remove,"agent-toggle":queue.toggle,
+                               "release-preview":queue.catalog.preview,"release-approve":queue.catalog.approve}[body["action"]]
+                    result=operation(body)
                 elif queue and body.get("action") in ("upgrade-schedule", "upgrade-batch", "upgrade-cancel", "upgrade-review", "upgrade-interrupt"):
                     operation = {"upgrade-schedule": queue.schedule, "upgrade-batch": queue.schedule_batch, "upgrade-cancel": queue.cancel,
                                  "upgrade-review": queue.review, "upgrade-interrupt": queue.interrupt}[body["action"]]
@@ -227,7 +238,7 @@ def main():
     controller = Controller(a.socket, a.server_config, a.state_dir, a.binary_dir, a.enrollment_server)
     if a.upgrade_agents and (not controller.state or not a.origin or not a.origin.startswith("https://")):
         p.error("agent API requires private state directory and configured HTTPS origin")
-    queue = UpgradeQueue(controller, a.upgrade_agents) if a.upgrade_agents else None
+    queue = UpgradeQueue(controller,a.upgrade_agents,a.origin) if controller.state and a.origin and a.origin.startswith("https://") else None
     origin = a.origin or "http://{}:{}".format(a.bind, a.port)
     class LocalServer(HTTPServer):
         def get_request(self):

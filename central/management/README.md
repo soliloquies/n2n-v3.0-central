@@ -278,3 +278,58 @@ Verify the target version online, tunnel traffic and service state. Confirm
 rollback on a disposable test host before enabling automatic polling or queueing
 more hosts. Older agents can still claim jobs; they cannot report approval
 inventory. A Web-only upgrade does not install a new Edge binary or agent.
+
+## dev.6-p1 — Web-managed enrollment and package catalog
+
+Requires existing private --state-dir and an exact HTTPS --origin through a
+trusted reverse proxy. Preserve Host and restrict the HTTP backend to that
+proxy. The Agent validates TLS without bypasses. With these prerequisites the
+queue and registry initialize automatically, even without --upgrade-agents.
+A previously provided legacy file seeds the first registry; afterward edit
+the inventory in WebUI, not the original file. Existing manually configured
+agents continue to use their independent locally approved packages.
+
+1. In Upgrades, select **Register host agent**. Select all Edge IDs sharing
+   the physical machine, edit each systemd unit name to match that machine,
+   and choose DEB AMD64 or RPM x86_64. Confirm.
+2. Download the generated sensitive shell script, transfer it privately to
+   that host, inspect it, and run `sudo bash n2n-agent-HOST.sh` once within
+   15 minutes. The host must already have Edge installed, Python 3.6+,
+   OpenSSL and its native package manager. No SSH server or incoming Agent
+   listener is required. The bootstrap checks local active unit inventory,
+   architecture, and excludes an active Supernode. It exchanges the one-use
+   enrollment secret for a different host credential over HTTPS; a reused
+   or expired enrollment cannot claim jobs. A failed/expired deployment can
+   be recreated with Re-enroll (revokes the prior credential).
+3. The script installs a separate root-owned Agent under
+   /usr/local/lib/n2n-central/managed-agent, a private host config and trust
+   anchor, then starts its timer. Existing Edge processes are not restarted
+   and no upgrade is queued by enrollment. Do not run the script on a
+   critical host until accepted on a disposable canary.
+4. In **Approve GitHub Release**, enter the actual installed release and
+   platform, Fetch release checksum, check it, and approve/cache the
+   downloaded package. Repeat for the target release. Only fixed project
+   release assets are accepted; no arbitrary artifact URLs are supported.
+   The current catalog supports published v3.0-central.3-dev.N AMD64
+   packages. The approval operation verifies the published SHA256SUMS and
+   package digest over HTTPS. This is GitHub provenance plus administrator
+   approval, not an independent upstream package-signature assertion.
+5. Refresh after the Agent polls. Select the target and queue a canary.
+   The Agent downloads approved packages with short-lived manifests signed
+   by the local central catalog key, independently verifies signature,
+   digest, version, platform and package metadata, and prepares rollback
+   before stopping any Edge service. It checks target registration with the
+   Supernode and rolls back on failure. A failed job pauses later claims.
+   The timer polls, but never schedules upgrades on its own.
+
+**Trust boundary:** Web administrators with approval privileges can authorize
+root package installation on enrolled hosts. Enrollment explicitly pins the
+local catalog public key; keep the management service and admin credentials
+secure, use a trusted TLS certificate, and back up the private management
+state (including upgrade-catalog/signer.pem and the registry) securely.
+Root credentials, signing key and deployment scripts must never be shared in
+logs. Remove Agent revokes control access, not the Edge grant or service;
+removing the host-side timer or files requires local administration.
+Re-enroll is not transparent credential rotation: run the new bootstrap once
+on the host, with no active task. Upgrading the Web component does not upgrade
+an already installed managed Agent. This patch leaves core P2P unchanged.
