@@ -246,8 +246,7 @@ jobs:
 
   signed-candidate:
     # No private release key is available to builds, tests or pull requests.
-    # This job is deliberately build/sign only until the remaining migration
-    # and central mirror acceptance gates are implemented and reviewed.
+    # The separate publication job cannot run unless this protected signing job succeeds.
     if: github.ref == 'refs/heads/central-release-dev8' && github.event_name != 'pull_request'
     needs: [build, userland, centos7-vm, native, sanitizers, upstream-smoke, management]
     runs-on: ubuntu-24.04
@@ -278,3 +277,28 @@ jobs:
           name: signed-candidate-not-published
           path: delivery-packages/
           if-no-files-found: error
+
+
+  publish-dev8:
+    # This branch and version are intentionally pinned to the authorized dev.8
+    # release. No signing secret is injected into this write-enabled job.
+    if: github.ref == 'refs/heads/central-release-dev8' && github.event_name != 'pull_request'
+    needs: signed-candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-candidate-not-published
+          path: signed-delivery
+      - name: Verify signed assets, fast-forward main and publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N2N_RELEASE_PUBLIC_KEY: ${{ vars.N2N_RELEASE_PUBLIC_KEY }}
+          N2N_RELEASE_KEY_SHA256: ${{ vars.N2N_RELEASE_KEY_SHA256 }}
+        run: bash central/build/publish-dev8.sh signed-delivery
