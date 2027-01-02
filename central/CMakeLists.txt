@@ -121,8 +121,9 @@ endif()
 if(CENTRAL_WITH_CRYPTO AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(Python3 3.6 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
-    add_test(NAME central-management COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_management.py")
+    add_test(NAME central-management COMMAND "${CMAKE_COMMAND}" -E env
+      "CENTRAL_TEST_BINARY_DIR=$<TARGET_FILE_DIR:n2n-central-keygen>"
+      "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_management.py")
     add_test(NAME central-upgrade-verifier COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_upgrade_verifier.py")
   endif()

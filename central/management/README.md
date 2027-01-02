@@ -242,3 +242,18 @@ then `sudo bash install-upgrade.sh` from its management directory. It backs up
 and replaces the Web files only and restarts only the Web unit; use the full
 core package to enable the new P2P code. The independent management installer
 refuses unrelated helper-module versions or a nonstandard service path.
+
+### dev.5-p1: customer enrollment
+Open Key management → Issue key / add Edge. Enter the unique Edge ID,
+community, virtual IPv4 and customer-facing Supernode hostname/IP:port.
+`--enrollment-server` is now an optional prefill, rather than a prerequisite
+for the button. Preview validates a disposable grant; Apply generates and
+assigns the final grant and verifies the running revision. Download the
+customer `.key` (nce1) or ready-to-use `.conf`; the separate `.grant` (nca1)
+is for the administrator and is already applied on the Supernode.
+Do not send the server identity to customers. Use HTTPS or an encrypted
+management tunnel and distribute customer credentials via a secure channel.
+Private credentials are not recoverable from the normal inventory; rotate
+only when intentionally replacing an existing customer key.
+If issuance reports identity permissions, check private ownership and mode
+0600 and the installed keygen path; never make the identity world-readable.

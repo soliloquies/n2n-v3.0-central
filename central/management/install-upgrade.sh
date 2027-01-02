@@ -24,8 +24,8 @@ systemctl show "$service" -p ExecStart | grep -Fq "$dest/web.py" || { echo "Non-
 systemctl is-active --quiet "$service" || { echo "Web service must already be active." >&2; exit 1; }
 backup_root=/usr/local/lib/n2n-central/management-backups
 install -d -m 0700 "$backup_root"
-backup=$(mktemp -d "$backup_root/webui-dev5.XXXXXXXX")
-stage=$(mktemp -d "$dest/.webui-dev5.XXXXXXXX")
+backup=$(mktemp -d "$backup_root/webui-dev5-p1.XXXXXXXX")
+stage=$(mktemp -d "$dest/.webui-dev5-p1.XXXXXXXX")
 for file in "${files[@]}"; do
   if [[ -f "$dest/$file" ]]; then cp -p -- "$dest/$file" "$backup/$file"; fi
   install -m 0644 -- "$file" "$stage/$file"
@@ -56,5 +56,5 @@ done
 systemctl start "$service"
 sleep 2
 systemctl is-active --quiet "$service"
-echo "WebUI dev.5 installed; previous files: $backup"
+echo "WebUI dev.5-p1 installed; previous files: $backup"
 echo "Only $service restarted. Use the full core package to upgrade Edge/Supernode."

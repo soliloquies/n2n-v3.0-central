@@ -335,24 +335,41 @@ class Controller:
             # Core validator emits static parser reasons, but never return subprocess output.
             raise Rejected("core validator rejected candidate; check required fields, subnet, ACL and grants")
 
-    def generation(self, ident):
-        if not self.enrollment_server:
-            raise Rejected("set --enrollment-server to generate credentials")
-        if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}:[0-9]{1,5}", self.enrollment_server):
-            raise Rejected("invalid configured enrollment server")
-        if not 1 <= int(self.enrollment_server.rsplit(":", 1)[1]) <= 65535:
-            raise Rejected("invalid enrollment port")
+    @staticmethod
+    def enrollment_endpoint(value):
+        # Customer-facing transport endpoint, never a command or a URL.
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}:[0-9]{1,5}", value):
+            raise Rejected("enter the customer-facing Supernode hostname or IPv4 and port")
+        host, port = value.rsplit(":", 1)
+        if not 1 <= int(port) <= 65535 or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part) for part in host.split(".")):
+            raise Rejected("invalid customer-facing Supernode hostname or port")
+        if host.lower().endswith(".invalid") or host == "0.0.0.0":
+            raise Rejected("replace the example endpoint with a reachable Supernode address")
+        return value
+
+    def generation(self, ident, endpoint=None):
+        endpoint = self.enrollment_endpoint(endpoint if endpoint is not None else self.enrollment_server)
+        if not self.identity or not self.state:
+            raise Rejected("enable managed configuration and private state before issuing credentials")
+        try:
+            # Verify access without exposing the server identity or relaxing permissions.
+            private_read(self.identity, 4097)
+        except (OSError, Rejected):
+            raise Rejected("server identity must be privately readable by the Web service account")
         with tempfile.TemporaryDirectory(dir=str(self.state)) as tmp:
             grant, token = Path(tmp)/"grant", Path(tmp)/"token"
-            subprocess.run([str(self.binary_dir/"n2n-central-keygen"), "--edge", str(self.identity),
-                            str(grant), str(token)], check=True, timeout=30,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                subprocess.run([str(self.binary_dir/"n2n-central-keygen"), "--edge", str(self.identity),
+                                str(grant), str(token)], check=True, timeout=30,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                raise Rejected("key generator failed; verify n2n-central-keygen installation and identity access")
             g = private_read(grant, 4096).decode().strip()
             t = private_read(token, 4096).decode().strip()
-            if not t.startswith("nce1"):
-                raise Rejected("unexpected generated key")
-            config = "server={}\nkey={}\ntransport=auto\ninterface=auto\n".format(self.enrollment_server, t)
-            return g, config
+            if not g.startswith("nca1") or not t.startswith("nce1"):
+                raise Rejected("unexpected generated credential format")
+            config = "server={}\nkey={}\ntransport=auto\ninterface=auto\n".format(endpoint, t)
+            return g, t, config
 
     def mutate(self, body):
         if not isinstance(body, dict):
@@ -390,7 +407,11 @@ class Controller:
                 raise Rejected("disk or running configuration changed; reload and review first")
             enrollment = kind == "edge" and verb in ("create", "rotate")
             # Preview of generated credentials cannot consume or persist a key.
-            grant, config = self.generation(ident) if enrollment else (None, None)
+            if not enrollment and "enrollment_server" in body:
+                raise Rejected("endpoint is only allowed during credential issuance")
+            grant, token, config = self.generation(ident, body.get("enrollment_server")) if enrollment else (None, None, None)
+            # Only the successful apply response carries customer material.
+            issued = {"edge_config": config, "edge_key": token, "edge_grant": grant} if enrollment else {}
             candidate = edit(old, kind, ident, verb, fields, grant)
             temp = stage(self.edges.parent, candidate)
             revision = digest(candidate)
@@ -426,7 +447,7 @@ class Controller:
                     if active == revision:
                         self.audit(verb+"-"+kind, ident, "applied", revision)
                         return {"result": "applied (verified active revision)", "revision": revision,
-                                **({"edge_config": config} if config else {})}
+                                **issued}
                     self.audit(verb+"-"+kind, ident, "unconfirmed", revision)
                     raise Uncertain("reload not confirmed; candidate retained on disk, inspect active revision")
                 if self.call("config-revision") != revision:
@@ -434,7 +455,7 @@ class Controller:
                     raise Uncertain("reload returned but active revision differs")
                 self.audit(verb+"-"+kind, ident, "applied", revision)
                 return {"result": "applied", "revision": revision,
-                        **({"edge_config": config} if config else {})}
+                        **issued}
             finally:
                 if temp.exists():
                     temp.unlink()

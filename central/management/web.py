@@ -109,7 +109,8 @@ def handler(controller, admin, viewer, origin, queue=None):
             elif path == "/api/session":
                 self.send_json(200, {"role": role, "write_enabled": role == "admin" and bool(controller.state),
                                      "config_enabled": role == "admin" and bool(controller.edges),
-                                     "enrollment_enabled": role == "admin" and bool(controller.enrollment_server),
+                                     "enrollment_enabled": role == "admin" and bool(controller.edges and controller.identity and controller.state),
+                                     **({"enrollment_server": controller.enrollment_server or ""} if role == "admin" else {}),
                                      "upgrades_enabled": role == "admin" and queue is not None,
                                      **({"csrf": csrf} if role == "admin" else {})})
             elif path in ("/api/route-get","/api/acl-test"):

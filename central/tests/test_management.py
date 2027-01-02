@@ -93,16 +93,57 @@ class Management(unittest.TestCase):
         fingerprint=next(r for r in self.c.read("configuration")["resources"] if r["kind"]=="edge")["key_fingerprint"]
         self.assertEqual(fingerprint,digest(b"nca1.fake"))
         body.update(revision=self.active,verb="rotate",fields={})
-        with mock.patch.object(self.c,"generation",return_value=("nca1.new","key=nce1.test")):
+        with mock.patch.object(self.c,"generation",return_value=("nca1.new","nce1.test","key=nce1.test")):
             preview=self.c.mutate(dict(body,action="preview"))
             self.assertNotIn("edge_config",preview)
-            self.assertEqual(self.c.mutate(body)["edge_config"],"key=nce1.test")
+            self.assertNotIn("edge_key",preview)
+            self.assertNotIn("edge_grant",preview)
+            result=self.c.mutate(body)
+            self.assertEqual(result["edge_config"],"key=nce1.test")
+            self.assertEqual(result["edge_key"],"nce1.test")
+            self.assertEqual(result["edge_grant"],"nca1.new")
         self.assertNotIn("nca1.fake",self.edges.read_text())
         self.assertNotIn("nce1.test",json.dumps(self.c.read("audit")))
         self.assertNotIn("nce1.test",json.dumps(self.c.read("configuration")))
         body.update(revision=self.active,verb="delete")
         self.c.mutate(body)
         self.assertNotIn("[edge:one]",self.edges.read_text())
+    def test_endpoint_validation(self):
+        for bad in (None, "", "https://server:57654", "vpn.example.invalid:57654", "vendor:0",
+                    "bad..host:123", "-bad:123", "0.0.0.0:57654", "host:65536", "host:1\nkey=evil"):
+            with self.assertRaises(Rejected):
+                self.c.enrollment_endpoint(bad)
+        self.assertEqual(self.c.enrollment_endpoint("192.0.2.12:57654"),"192.0.2.12:57654")
+        self.assertEqual(self.c.enrollment_endpoint("vpn.example.com:57654"),"vpn.example.com:57654")
+    @unittest.skipUnless(os.environ.get("CENTRAL_TEST_BINARY_DIR"),"requires built core binaries")
+    def test_real_keygen_and_grant_assignment(self):
+        binary_dir=Path(os.environ["CENTRAL_TEST_BINARY_DIR"]).resolve()
+        self.c.binary_dir=binary_dir
+        self.server.write_text("listen=127.0.0.1\nport=57654\nedge-config={}\nserver-key-file={}\nallow-tcp=true\nallow-udp=true\n".format(self.edges,self.c.identity))
+        self.c.server_config_bytes=self.server.read_bytes()
+        subprocess.run([str(binary_dir/"n2n-central-keygen"),"--init-server",str(self.c.identity)],
+                       check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        old_grant,_,_=self.c.generation("one","vpn.example.com:57654")
+        self.edges.write_bytes(CONFIG.replace(b"nca1.fake",old_grant.encode()))
+        self.active=digest(self.edges.read_bytes())
+        self.c.validate=Controller.validate.__get__(self.c,Controller)
+        body={"action":"preview","kind":"edge","id":"two","verb":"create",
+              "fields":{"community":"test","ip":"192.0.2.3","enabled":True},"revision":self.active,
+              "enrollment_server":"vpn.example.com:57654"}
+        preview=self.c.mutate(body)
+        self.assertNotIn("edge_key",preview)
+        self.assertNotIn("[edge:two]",self.edges.read_text())
+        result=self.c.mutate(dict(body,action="apply",confirm=True))
+        self.assertTrue(result["edge_key"].startswith("nce1"))
+        self.assertTrue(result["edge_grant"].startswith("nca1"))
+        self.assertIn("key="+result["edge_key"],result["edge_config"])
+        self.assertIn("server=vpn.example.com:57654",result["edge_config"])
+        self.assertIn("key="+result["edge_grant"],self.edges.read_text())
+        self.assertNotIn(result["edge_key"],self.edges.read_text())
+        self.assertNotIn(result["edge_key"],json.dumps(self.c.read("audit")))
+        self.assertNotIn(result["edge_grant"],json.dumps(self.c.read("configuration")))
+        keyfile=self.root/"two.conf";keyfile.write_text(result["edge_config"]);keyfile.chmod(0o600)
+        self.assertEqual(self.active,digest(self.edges.read_bytes()))
     def test_explicit_reject_rollback(self):
         self.fail=True
         with self.assertRaises(Rejected):
@@ -195,6 +236,11 @@ class Management(unittest.TestCase):
         status,session=request("admin","GET","/api/session")
         self.assertEqual(status,200)
         csrf=session["csrf"]
+        self.assertTrue(session["enrollment_enabled"])
+        self.assertEqual(session["enrollment_server"],"")
+        viewer_session=request("viewer","GET","/api/session")[1]
+        self.assertFalse(viewer_session["enrollment_enabled"])
+        self.assertNotIn("enrollment_server",viewer_session)
         self.assertEqual(request(None,"GET","/api/session")[0],401)
         self.assertEqual(request("viewer","GET","/api/configuration")[0],403)
         self.assertEqual(request("viewer","POST","/api/operation",self.body(),csrf,"http://test")[0],403)
