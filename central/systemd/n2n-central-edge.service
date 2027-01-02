@@ -19,6 +19,7 @@ ReadOnlyDirectories=/
 ProtectHome=yes
 # Linux Edge disables IPv6 on its own nonpersistent TAP before link-up.
 ReadWriteDirectories=/proc/sys/net/ipv6/conf
+ReadWriteDirectories=-/var/lib/n2n-central-native/inbox -/var/lib/n2n-central-native/ready
 
 [Install]
 WantedBy=multi-user.target

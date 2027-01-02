@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "central_wire.h"
+#include "central_host.h"
+#include "central_update.h"
 #include <string.h>
 
 static const uint8_t magic[]={0x4e,0x32,0x43,1};
@@ -15,11 +17,17 @@ static int valid_size(central_msg_type type,size_t n) {
     case CENTRAL_MSG_P2P_GRANT:return n==96||n==152;
     case CENTRAL_MSG_P2P_STATUS:return n==9||n==41||n==42;
     case CENTRAL_MSG_P2P_HOSTS:return n==24;
+    case CENTRAL_MSG_HOST_INFO:return n==CENTRAL_HOST_SIZE;
+    case CENTRAL_MSG_UPDATE_JOB:return n==CENTRAL_UPDATE_JOB_SIZE;
+    case CENTRAL_MSG_UPDATE_REPORT:return n==CENTRAL_UPDATE_REPORT_SIZE;
     default:return 0;
     }
 }
 static int valid_message(const central_message *m) {
     if(!valid_size(m->type,m->length)||!m->payload) return 0;
+    if(m->type==CENTRAL_MSG_HOST_INFO){central_host_info h;memcpy(&h,m->payload,sizeof(h));return central_host_valid(&h);}
+    if(m->type==CENTRAL_MSG_UPDATE_JOB){central_update_job j;memcpy(&j,m->payload,sizeof(j));return central_update_job_valid(&j);}
+    if(m->type==CENTRAL_MSG_UPDATE_REPORT){central_update_report r;memcpy(&r,m->payload,sizeof(r));return central_update_report_valid(&r);}
     if(m->type==CENTRAL_MSG_REGISTER)
         return m->payload[0]==0||m->payload[0]==1; /* Ethernet or IPv4 */
     if(m->type==CENTRAL_MSG_ASSIGN) {

@@ -278,3 +278,44 @@ Verify the target version online, tunnel traffic and service state. Confirm
 rollback on a disposable test host before enabling automatic polling or queueing
 more hosts. Older agents can still claim jobs; they cannot report approval
 inventory. A Web-only upgrade does not install a new Edge binary or agent.
+
+### dev.7 host inventory preview — not a native remote installer
+
+New Edge binaries negotiate a distinct host inventory capability over the
+existing authenticated control session. Old Supernodes echo the probe; new
+Edges must see the distinct acknowledgment before sending the new message.
+The package setup creates a persistent random root-owned host ID without
+replacing an existing ID. IDs sent to the center are hashes; installation ID
+also includes the canonical executable path, with boot ID for simultaneous
+clone conflict detection. OS ID and VERSION_ID are read without shell
+evaluation. Package ownership is checked with fixed dpkg-query/rpm argv;
+unknown ownership remains unknown. These fields are self-reported, not
+permissions or attestation. Offline host records survive only the lifetime of
+the Supernode process and may be stale. Legacy Edges have unknown IDs.
+
+Upgrades shows discovered installations even without an agent configured.
+Shared Host + Installation IDs are grouped. Simultaneous different boot IDs
+and conflicting platform data are labeled. The previous signed Agent queue
+remains available when explicitly configured; it is NOT connected to the
+new inventory. **Native remote package distribution, task authorization,
+privileged execution, durable rollback, and complete local instance
+discovery are not implemented in this checkpoint.** Do not interpret the
+inventory as a verified count of all local installations/services.
+
+This preview was compiled locally against Debian 13 system OpenSSL. It
+does not qualify as the CentOS 7 / Debian 11 / Debian 12 compatibility build.
+Use the Web-only bundle to inspect the UI; new inventory requires updated
+core binaries. Do not deploy the local core binaries to production.
+
+Web-only update: from a freshly extracted management bundle,
+`bash install-upgrade.sh --check` then as root `bash install-upgrade.sh`.
+Only the existing Web unit is restarted. The prior files are backed up.
+
+### Native Edge upgrade (dev.7 candidate)
+
+The native host workflow is opt-in and requires the matching native-capable
+Edge and Supernode binaries. It does not require a resident upgrade agent.
+See [native upgrade setup and acceptance gates](../../docs/native-upgrade.md).
+The previous separate-agent workflow is not required for native tasks; disable
+its Web queue when enabling native tasks. A Web-only update does not activate
+the native protocol on older binaries.

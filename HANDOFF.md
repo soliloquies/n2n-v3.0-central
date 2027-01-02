@@ -8,7 +8,7 @@
 - Repository: [soliloquies/n2n-v3.0-central](https://github.com/soliloquies/n2n-v3.0-central)
 - 主线：`main`；`central` 为开发分支。不得未经验证合并上游 `dev`。
 - 当前测试基线：[`v3.0-central.3-dev.1` 源码](https://github.com/soliloquies/n2n-v3.0-central/tree/40b64ae5b39ad7b1a0d0bf3905a01dcdbc729977)。仍为开发测试版，不是生产稳定版。此前的 [v3.0-central.1-dev.12](https://github.com/soliloquies/n2n-v3.0-central/releases/tag/v3.0-central.1-dev.12) 为历史长期测试基线。
-- **本次讨论 / ChatSession Reference**：[排查 n2n P2P 问题、稳定性复核及后续需求（2026-12-31）](https://chatgpt.com/c/6b35aab7-3a7c-83e8-98fc-55515ddb4cc7)。这是原始会话地址，不是公开共享链接；访问遵循原会话权限。
+- **设计讨论**：2026-12-31 P2P、稳定性复核及后续需求（内部讨论，不公开会话链接）。
 - 现有规范：[Development status](DEVELOPMENT_STATUS.md)、[Stage 2.2](docs/central-dev2.2.md)、[Optional P2P](docs/central-p2p.md)、[Wire protocol](docs/central-wire.md)、[README](README.md)、[安装手册](INSTALL.md)。
 
 公开仓库不得包含真实节点标识、网络拓扑、IP/Endpoint、注册凭据、私钥、现场原始日志或未脱敏数据。现场详细数据仅留在授权的原始会话与私有采集文件中。
@@ -183,3 +183,12 @@ administrator. No real network/production acceptance or full prototype
 feature parity is claimed. Continue physical WAN/soak tests, scoped reload,
 signed installer rollback, and restricted management IPC work after the
 prerelease gates.
+
+## 2027-01-02 — dev.7 native Edge upgrade candidate
+
+Native authenticated host-level jobs, platform discovery, signed package
+repository, same-binary systemd activation and local transaction recovery
+have been implemented. Native capability is opt-in. Central task state is
+in-memory; actual privileged upgrade and recovery need field acceptance.
+Run the build-only dev.7 workflow and review all test results before promotion.
+See [native upgrade documentation](docs/native-upgrade.md).

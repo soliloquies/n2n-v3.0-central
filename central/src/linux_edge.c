@@ -2,6 +2,9 @@
 #include "linux_runtime.h"
 #include "linux_queue.h"
 #include "linux_p2p.h"
+#include "linux_host.h"
+#include "linux_update_local.h"
+#include "linux_update_worker.h"
 #include <linux/if_tun.h>
 #include <net/if.h>
 #include <ifaddrs.h>
@@ -113,7 +116,7 @@ typedef struct {
     edge_pair pairs[P2P_EDGE_PAIRS];
 } edge_p2p;
 typedef struct {
-    int tap,assigned,udp,tap_failed;
+    int tap,assigned,udp,tap_failed,host_capable,update_negotiated;
     const char *interface,*p2p_bind;
     central_assignment assignment;
     uint64_t ping,last_pong;
@@ -370,7 +373,16 @@ static int receive(void *arg,const central_message *m) {
         return central_wire_decode_assignment(m,&a)&&same_assignment(&a,&e->assignment);
     }
     if(m->type==CENTRAL_MSG_PONG) {
+        if(!memcmp(m->payload,host_ack,8))e->host_capable=1;
+        if(!memcmp(m->payload,update_ack,8)&&up_edge_capable())e->update_negotiated=1;
         if(e->pending&&!memcmp(m->payload,e->probe,8)) {e->last_pong=now_sec();e->pending=0;e->consecutive=0;}
+        return 1;
+    }
+    if(m->type==CENTRAL_MSG_UPDATE_JOB&&e->update_negotiated){
+        central_update_job j;memcpy(&j,m->payload,sizeof(j));
+        if(!strcmp(j.host,local_host.host)&&!strcmp(j.installation,local_host.installation)&&!strcmp(j.boot,local_host.boot)&&!strcmp(j.from,CENTRAL_VERSION)){
+            (void)up_queue(&j);
+        }
         return 1;
     }
     if(m->type==CENTRAL_MSG_P2P_HELLO){
@@ -451,7 +463,7 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered,edge_state *pe
     uint8_t rx[CENTRAL_WIRE_MAX+1],tx[CENTRAL_WIRE_MAX],frame[CENTRAL_WIRE_PAYLOAD+1],kind=0;
     central_wire_stream stream={0};central_tx_queue queue={0};size_t txlen=0;
     recovery probe={0}; probe.fd=-1;uint64_t next_probe=now_sec()+120;
-    uint64_t start=now_sec(),last_register=start,last_cap=0,last_version=0;
+    uint64_t start=now_sec(),last_register=start,last_cap=0,last_version=0,last_host=0,last_host_report=0,last_update=0,last_ready=0;
     e.p2p.fd=-1;e.p2p.server=peer;
     if(fd<0)return 0;
     socklen_t peer_len=sizeof(peer);
@@ -518,6 +530,18 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered,edge_state *pe
             last_version=t;txlen=central_wire_encode(CENTRAL_MSG_PING,ver,8,tx,sizeof(tx));
             if(tx_push(&queue,tx,txlen,NULL))p[0].events|=POLLOUT;
         }
+        if(e.assigned&&(e.host_capable?(!last_host_report||t-last_host_report>=30u):(!last_host||t-last_host>=15u))&&queue.cn<CENTRAL_CONTROL_SLOTS){
+            if(e.host_capable)txlen=central_wire_encode(CENTRAL_MSG_HOST_INFO,(const uint8_t *)&local_host,sizeof(local_host),tx,sizeof(tx));
+            else txlen=central_wire_encode(CENTRAL_MSG_PING,host_cap,8,tx,sizeof(tx));
+            if(tx_push(&queue,tx,txlen,NULL)){if(e.host_capable)last_host_report=t;else last_host=t;p[0].events|=POLLOUT;}
+        }
+        if(e.assigned&&t-e.last_pong<15&&(!last_ready||t-last_ready>=5)){up_mark_ready();last_ready=t;}
+        if(e.assigned&&e.host_capable&&up_edge_capable()&&(!last_update||t-last_update>=5)&&queue.cn<CENTRAL_CONTROL_SLOTS){
+            central_update_report report;
+            if(e.update_negotiated&&up_report(&report))txlen=central_wire_encode(CENTRAL_MSG_UPDATE_REPORT,(const uint8_t *)&report,sizeof(report),tx,sizeof(tx));
+            else txlen=central_wire_encode(CENTRAL_MSG_PING,update_cap,8,tx,sizeof(tx));
+            if(tx_push(&queue,tx,txlen,NULL)){last_update=t;p[0].events|=POLLOUT;}
+        }
         /* Separate capability probe from random heartbeat challenge. */
         if(e.assigned&&!e.p2p.hello&&(!last_cap||t-last_cap>=3)&&queue.cn<CENTRAL_CONTROL_SLOTS){
             const uint8_t *cap=last_cap?p2p_cap2:p2p_cap3;
@@ -557,6 +581,7 @@ static int run(central_edge_candidate *cfg,int udp,int *recovered,edge_state *pe
         }
     }
 done:
+    up_clear_ready();
     if(e.p2p.fd>=0)close(e.p2p.fd);
     OPENSSL_cleanse(&e.p2p,sizeof(e.p2p));
     probe_close(&probe);
@@ -566,7 +591,15 @@ done:
 }
 int main(int argc,char **argv) {
     const char *reason;size_t line;unsigned backoff=1;
+    if(argc==2&&!strcmp(argv[1],"--self-update"))return up_worker();
+    if(argc==2&&!strcmp(argv[1],"--native-status")){
+        discover_host();central_update_report r={0};
+        printf("native_upgrade=%s host_id=%s installation_id=%s platform=%s-%s kind=%s\n",up_edge_capable()?"enabled":"unavailable",local_host.host,local_host.installation,local_host.distribution,local_host.release,local_host.kind);
+        if(up_report(&r))printf("job=%s state=%s version=%s\n",r.id,r.state,r.version);
+        return 0;
+    }
     if(argc==2&&!strcmp(argv[1],"--version")){version();return 0;}
+    if(argc==2&&!strcmp(argv[1],"--host-info")){discover_host();printf("host_id=%s installation_id=%s os=%s release=%s arch=%s kind=%s\n",local_host.host,local_host.installation,local_host.distribution,local_host.release,CENTRAL_CPU,local_host.kind);return 0;}
     if(argc!=3||strcmp(argv[1],"--config")){fprintf(stderr,"usage: n2n-central-edge --config FILE\n");return 1;}
     central_edge_candidate *cfg=central_edge_load(argv[2],&line,&reason);
     if(!cfg){fprintf(stderr,"startup rejected: %s (line %zu)\n",reason,line);return 1;}
@@ -574,6 +607,7 @@ int main(int argc,char **argv) {
         fprintf(stderr,"TAP interface %s already exists; refusing to start\n",cfg->config.interface);
         central_edge_candidate_free(cfg);return 2;
     }
+    discover_host();
     int udp=cfg->config.transport!=CENTRAL_TCP,exit_code=0;
     edge_state persistent={0};persistent.tap=-1;
     signal(SIGPIPE,SIG_IGN);signal(SIGTERM,sig);signal(SIGINT,sig);

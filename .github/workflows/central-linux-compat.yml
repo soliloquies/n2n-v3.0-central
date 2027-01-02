@@ -1,18 +1,13 @@
 name: Central Linux AMD64 delivery
 on:
   push:
-    branches: [central-release-dev6]
+    branches: [central-release-dev7]
     paths-ignore: ['DEVELOPMENT_STATUS.md', 'CHANGELOG.md']
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      publish_release:
-        description: Publish tested development release (explicit approval)
-        type: boolean
-        default: false
 env:
-  CENTRAL_DEV_NUMBER: "6"
+  CENTRAL_DEV_NUMBER: "7"
 permissions:
   contents: read
 concurrency:
@@ -209,6 +204,7 @@ jobs:
         run: |
           python3 central/tests/test_management.py
           python3 central/tests/test_upgrade_verifier.py
+          python3 central/tests/test_native_repo.py
           (cd delivery-packages && sha256sum -c SHA256SUMS)
           mkdir web-bundle
           tar -xzf delivery-packages/n2n-central-management-*.tar.gz -C web-bundle
@@ -224,40 +220,5 @@ jobs:
         run: |
           npm install --no-save --ignore-scripts playwright@1.51.1
           npx playwright install --with-deps chromium
+          node central/tests/test_host_inventory.cjs
           node central/tests/test_dashboard.cjs
-  publish:
-    needs: [build, userland, centos7-vm, native, sanitizers, upstream-smoke, management]
-    # One-shot, user-authorized promotion of this candidate only. A new main
-    # head or a different candidate commit ancestry stops publication.
-    if: github.repository == 'soliloquies/n2n-v3.0-central' && github.ref == 'refs/heads/central-release-dev6' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
-    permissions:
-      contents: write
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: packages-candidate-unverified
-          path: delivery-packages
-      - name: Verify exact candidate, fast-forward main, publish tested bytes
-        run: |
-          set -euo pipefail
-          (cd delivery-packages && sha256sum -c SHA256SUMS)
-          base=ce41b3a02ffb6e2e9be2f00f5f1d6651236c1fde
-          tag=v3.0-central.3-dev.$CENTRAL_DEV_NUMBER
-          repo="repos/$GITHUB_REPOSITORY"
-          test "$(gh api "$repo/git/ref/heads/central-release-dev6" --jq .object.sha)" = "$GITHUB_SHA"
-          main="$(gh api "$repo/git/ref/heads/main" --jq .object.sha)"
-          test "$main" = "$base" || test "$main" = "$GITHUB_SHA"
-          test "$(gh api "$repo/compare/$base...$GITHUB_SHA" --jq .status)" = ahead
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists; refusing to replace."; exit 1
-          fi
-          test -f delivery-packages/n2n-central-management-3.0.3-dev.$CENTRAL_DEV_NUMBER.tar.gz
-          if [ "$main" = "$base" ]; then
-            gh api --method PATCH "$repo/git/refs/heads/main" -f sha="$GITHUB_SHA" -F force=false
-          fi
-          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          gh release create "$tag" delivery-packages/*.rpm delivery-packages/*.deb delivery-packages/*.tar.gz delivery-packages/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "$tag (Adaptive P2P & Edge upgrades development preview)" --notes "Tested Linux AMD64 core packages and optional Web management bundle, with bounded IPv4 LAN/observed candidate negotiation, legacy P2P compatibility, agent version/approval inventory and tested HTTPS upgrade transaction. The management files are bundled in DEB/RPM/TAR but services remain opt-in. Development release; not a production-stable declaration. Full Multi-WAN source selection, peer-reflexive migration, IPv6, actual privileged remote install/rollback and prolonged network soak remain future or field validation gates. Commit: $GITHUB_SHA. CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-        env:
-          GH_TOKEN: ${{ github.token }}
-

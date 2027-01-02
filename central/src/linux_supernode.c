@@ -3,6 +3,8 @@
 #include "linux_queue.h"
 #include "linux_history.h"
 #include "linux_p2p.h"
+#include "central_host.h"
+#include "central_update.h"
 #define MAX_CLIENTS (CENTRAL_MAX_EDGES+64u)
 #define HANDSHAKE_TIMEOUT 10u
 typedef struct {
@@ -25,6 +27,7 @@ typedef struct {
     struct sockaddr_in p2p_endpoint;
     p2p_candidate candidates[P2P_CANDIDATES];
     unsigned platform;
+    int host_capable,update_capable;central_host_info host;central_update_report update_report;uint64_t update_seen;
 } client;
 typedef struct {
     uint64_t id,gen[2],renew,expires,reported[2];
@@ -36,7 +39,11 @@ typedef struct {
     char id[64];int ever,udp,local;
     uint64_t registrations,reconnects,switches,disconnects;
     const char *last_reason;
+    central_host_info host;
 } observation;
+typedef struct {
+    central_update_job job;char state[24],report_version[32],members[32][64];unsigned count;uint64_t sent,created;int reviewed;
+} native_task;
 typedef struct {
     central_server_candidate *cfg;
     central_sessions sessions;
@@ -49,6 +56,7 @@ typedef struct {
     observation obs[CENTRAL_MAX_EDGES];
     int p2p_fd;uint64_t p2p_next,p2p_tick_at;
     p2p_pair pairs[P2P_MAX_PAIRS];
+    native_task updates[16];unsigned update_count;
 } server;
 typedef struct {server *s;client *c;} context;
 static volatile sig_atomic_t stopping,reloading;
@@ -298,6 +306,82 @@ static int route_valid(server *s,client *c,const central_tx_item *item) {
     return !item->route.source_generation||(s->cfg->config.allow_edge_to_edge&&
         central_sessions_target(&s->sessions,&item->route)==c->ssl);
 }
+/* A single active host transaction. IDs are self-reported correlation
+ * hints; the job is delivered only to authenticated member identities captured
+ * at scheduling time. No remote commands, paths or URLs are accepted. */
+static int native_member(const native_task *t,const client *c){
+    if(!c||strcmp(t->job.host,c->host.host)||strcmp(t->job.installation,c->host.installation))return 0;
+    for(unsigned i=0;i<t->count;i++)if(!strcmp(t->members[i],c->edge_id))return 1;
+    return 0;
+}
+static int native_blocked(const native_task *t){
+    return t->job.id[0]&&strcmp(t->state,"succeeded")&&!t->reviewed;
+}
+static native_task *native_latest(server *s){return s->update_count?&s->updates[(s->update_count-1)%16]:NULL;}
+static int native_schedule(server *s,const char *host,const char *installation,const char *target,char result[128]){
+    native_task *prior=native_latest(s),t={0};central_host_info first={0};
+    if(prior&&native_blocked(prior))return 0;
+    if(!update_id(host)||!update_id(installation)||!update_version(target)||atoi(target+strlen("v3.0-central.3-dev."))<7)return 0;
+    for(size_t i=0;i<s->cfg->authz->edge_count;i++){
+        central_edge_auth *edge=&s->cfg->authz->edges[i];
+        client *c=find_client(s,s->sessions.live[i].channel);
+        observation *o=observe(s,edge->id);
+        const central_host_info *h=c?&c->host:o?&o->host:NULL;
+        if(!h||strcmp(h->host,host))continue;
+        /* Reject known duplicate boot IDs and other installations on the same
+           host: the official package owns all four binaries. */
+        if(strcmp(h->installation,installation)||!c||!c->update_capable||!c->update_seen||now_sec()-c->update_seen>20||
+           !update_id(h->boot)||!update_version(c->version)||c->platform!=1||
+           (c->update_report.id[0]&&!central_update_terminal(c->update_report.state))||t.count>=32)return 0;
+        if(!((!strcmp(h->distribution,"debian")&&(!strcmp(h->release,"11")||!strcmp(h->release,"12"))&&!strcmp(h->kind,"deb"))||
+             (!strcmp(h->distribution,"centos")&&!strcmp(h->release,"7")&&!strcmp(h->kind,"rpm"))))return 0;
+        if(!t.count){first=*h;strcpy(t.job.boot,h->boot);strcpy(t.job.from,c->version);}
+        if(strcmp(first.distribution,h->distribution)||strcmp(first.release,h->release)||strcmp(first.kind,h->kind))return 0;
+        if(strcmp(t.job.boot,h->boot)||strcmp(t.job.from,c->version)||!strcmp(c->version,target))return 0;
+        strcpy(t.members[t.count++],edge->id);
+    }
+    if(!t.count)return 0;
+    uint8_t random[16];if(RAND_bytes(random,sizeof(random))!=1)return 0;
+    for(unsigned i=0;i<16;i++)snprintf(t.job.id+2*i,3,"%02x",random[i]);
+    strcpy(t.job.host,host);strcpy(t.job.installation,installation);strcpy(t.job.target,target);
+    snprintf(t.job.expires,sizeof(t.job.expires),"%llu",(unsigned long long)time(NULL)+900);
+    snprintf(t.job.members,sizeof(t.job.members),"%u",t.count);
+    if(!central_update_job_valid(&t.job))return 0;
+    strcpy(t.state,"queued");t.created=now_sec();s->updates[s->update_count++%16]=t;
+    snprintf(result,128,"OK job=%s members=%u",t.job.id,t.count);return 1;
+}
+static void native_tick(server *s){
+    native_task *t=native_latest(s);if(!t||central_update_terminal(t->state)||!strcmp(t->state,"unknown"))return;
+    if(now_sec()-t->created>2400){strcpy(t->state,"unknown");return;}
+    if(strcmp(t->state,"queued"))return;
+    if((long long)time(NULL)>atoll(t->job.expires)){strcpy(t->state,"unknown");return;}
+    if(t->sent&&now_sec()-t->sent<5)return;
+    for(size_t i=0;i<MAX_CLIENTS;i++){
+        client *c=&s->clients[i];
+        if(c->fd<0||!c->generation||c->dead||!c->update_capable||!c->update_seen||now_sec()-c->update_seen>20||!native_member(t,c)||strcmp(c->host.boot,t->job.boot)||strcmp(c->version,t->job.from))continue;
+        uint8_t wire[CENTRAL_WIRE_MAX];size_t n=central_wire_encode(CENTRAL_MSG_UPDATE_JOB,(const uint8_t *)&t->job,sizeof(t->job),wire,sizeof(wire));
+        if(n&&c->queue.cn<CENTRAL_CONTROL_SLOTS&&enqueue(s,c,wire,n,NULL))t->sent=now_sec();
+        break;
+    }
+}
+static void native_report(server *s,client *c,const central_update_report *r){
+    c->update_report=*r;c->update_seen=now_sec();
+    native_task *t=native_latest(s);
+    if(!t||strcmp(t->job.id,r->id)||!native_member(t,c)||central_update_terminal(t->state)||t->reviewed)return;
+    if(!strcmp(r->state,"succeeded")){
+        if(strcmp(r->version,t->job.target))return;
+        for(unsigned i=0;i<t->count;i++){
+            int found=0;for(size_t k=0;k<MAX_CLIENTS;k++){
+                client *p=&s->clients[k];
+                if(p->fd>=0&&p->generation&&!p->dead&&!strcmp(p->edge_id,t->members[i])&&native_member(t,p)&&!strcmp(p->version,t->job.target)){found=1;break;}
+            }
+            if(!found){strcpy(t->state,"confirming");return;}
+        }
+    }
+    if(!strcmp(r->state,"rolled-back")&&strcmp(r->version,t->job.from))return;
+    if(!strcmp(r->state,"queued")&&strcmp(t->state,"queued"))return;
+    strcpy(t->state,r->state);strcpy(t->report_version,r->version);
+}
 static int receive(void *arg,const central_message *m) {
     context *x=arg;server *s=x->s;client *c=x->c;
     uint8_t buf[CENTRAL_WIRE_MAX];size_t n;
@@ -335,6 +419,7 @@ static int receive(void *arg,const central_message *m) {
             if(o->ever){o->reconnects++;event(s,"reconnect",c,"authenticated_registration");
                 if(o->udp!=c->udp){s->transport_switches++;o->switches++;event(s,"switch",c,"transport_changed");}}
             char address[INET_ADDRSTRLEN];(void)remote_endpoint(c,address);
+            memset(&o->host,0,sizeof(o->host));
             o->local=!strncmp(address,"127.",4);o->ever=1;o->udp=c->udp;o->registrations++;
         }else if(old&&old->udp!=c->udp)s->transport_switches++;
         event(s,"registration",c,"authenticated");
@@ -350,7 +435,9 @@ static int receive(void *arg,const central_message *m) {
         return 1;
     }
     if(m->type==CENTRAL_MSG_PING) {
-        n=central_wire_encode(CENTRAL_MSG_PONG,m->payload,m->length,buf,sizeof(buf));
+        if(!memcmp(m->payload,host_cap,8))c->host_capable=1;
+        if(c->host_capable&&!memcmp(m->payload,update_cap,8)){c->update_capable=1;c->update_seen=now_sec();}
+        n=central_wire_encode(CENTRAL_MSG_PONG,!memcmp(m->payload,host_cap,8)?host_ack:c->update_capable&&!memcmp(m->payload,update_cap,8)?update_ack:m->payload,m->length,buf,sizeof(buf));
         (void)enqueue(s,c,buf,n,NULL);
         if(!memcmp(m->payload,p2p_cap3,8))p2p_hello(s,c,2);
         else if(!memcmp(m->payload,p2p_cap2,8))p2p_hello(s,c,1);
@@ -361,6 +448,8 @@ static int receive(void *arg,const central_message *m) {
         }
         return 1;
     }
+    if(m->type==CENTRAL_MSG_HOST_INFO&&c->host_capable){memcpy(&c->host,m->payload,sizeof(c->host));observation *o=observe(s,c->edge_id);if(o)o->host=c->host;return 1;}
+    if(m->type==CENTRAL_MSG_UPDATE_REPORT&&c->update_capable){central_update_report r;memcpy(&r,m->payload,sizeof(r));native_report(s,c,&r);return 1;}
     if(m->type==CENTRAL_MSG_P2P_HOSTS&&c->p2p_v3&&p2p_eligible(s,c)){
         uint64_t now=now_sec();
         if(c->hosts_at&&now-c->hosts_at<1)return 1;
@@ -594,7 +683,24 @@ static void management(server *s,int fd) {
     }
 #define APP(...) do { int app_written=snprintf(out+used,sizeof(out)-used,__VA_ARGS__); \
     if(app_written<0||(size_t)app_written>=sizeof(out)-used){strcpy(out,"ERROR response too large\n");used=strlen(out);goto send_output;} used+=(size_t)app_written; } while(0)
-    if(!strcmp(cmd,"config-revision")){
+    if(!strcmp(cmd,"native-upgrades-json")){
+        APP("[");unsigned count=s->update_count<16?s->update_count:16;
+        for(unsigned i=0;i<count;i++){
+            native_task *t=&s->updates[(s->update_count-count+i)%16];
+            APP("%s{\"id\":\"%s\",\"host\":\"%s\",\"installation\":\"%s\",\"from\":\"%s\",\"version\":\"%s\",\"state\":\"%s\",\"report_version\":\"%s\",\"reviewed\":%s,\"edges\":[",i?",":"",t->job.id,t->job.host,t->job.installation,t->job.from,t->job.target,t->state,t->report_version,t->reviewed?"true":"false");
+            for(unsigned k=0;k<t->count;k++){APP("%s\"%s\"",k?",":"",t->members[k]);}
+            APP("]}");
+        }
+        APP("]\n");
+    }else if(!strncmp(cmd,"native-upgrade ",15)){
+        char host[33]={0},inst[33]={0},target[32]={0},extra[2],result[128];
+        if(sscanf(cmd+15,"%32s %32s %31s %1s",host,inst,target,extra)!=3||!native_schedule(s,host,inst,target,result))APP("ERROR native upgrade unavailable, ambiguous or previous task needs review\n");
+        else APP("%s\n",result);
+    }else if(!strncmp(cmd,"native-review ",14)){
+        native_task *t=native_latest(s);
+        if(!t||strcmp(t->job.id,cmd+14)||(!central_update_terminal(t->state)&&strcmp(t->state,"unknown")))APP("ERROR task not reviewable\n");
+        else {t->reviewed=1;APP("OK\n");}
+    }else if(!strcmp(cmd,"config-revision")){
         for(size_t h=0;h<32;h++)APP("%02x",s->cfg->authz_digest[h]);
         APP("\n");
     }else if(!strcmp(cmd,"communities-json")){
@@ -649,13 +755,14 @@ static void management(server *s,int fd) {
             const char *reason=o&&o->last_reason?o->last_reason:"N/A";
             const char *ver=c&&c->version[0]?c->version:"UNKNOWN";
             const char *hp=health_policy(e,time(NULL));
+            const central_host_info empty_host={0},*hi=c?&c->host:o?&o->host:&empty_host;
             const char *platform=c&&c->platform==1?"linux-amd64":c&&c->platform==2?"linux-arm64":c&&c->platform==3?"linux-armv7":c&&c->platform==4?"linux-i686":"UNKNOWN";
             unsigned long long age=(unsigned long long)(c?now_sec()-c->started:0),rec=(unsigned long long)(o?o->reconnects:0),sw=(unsigned long long)(o?o->switches:0);
             if(single&&strcmp(cmd+10,e->id))continue;
             snprintf(ip,sizeof(ip),"%u.%u.%u.%u",b->ip[0],b->ip[1],b->ip[2],b->ip[3]);
             snprintf(ep,sizeof(ep),"%s:%u",remote,port);
-            if(json)APP("%s{\"edge\":\"%s\",\"community\":\"%s\",\"virtual_ip\":\"%s\",\"remote_ip\":\"%s\",\"remote_port\":%u,\"state\":\"%s\",\"transport\":\"%s\",\"connected_seconds\":%llu,\"reconnects_since_start\":%llu,\"transport_switches_since_start\":%llu,\"last_disconnect_reason\":\"%s\",\"rtt\":null,\"loss\":null,\"version\":\"%s\",\"health_policy\":\"%s\",\"maintenance_until\":%llu,\"platform\":\"%s\"}",
-                printed?",":"",e->id,e->community_name,ip,remote,port,state,proto,age,rec,sw,reason,ver,hp,(unsigned long long)e->maintenance_until,platform);
+            if(json)APP("%s{\"edge\":\"%s\",\"community\":\"%s\",\"virtual_ip\":\"%s\",\"remote_ip\":\"%s\",\"remote_port\":%u,\"state\":\"%s\",\"transport\":\"%s\",\"connected_seconds\":%llu,\"reconnects_since_start\":%llu,\"transport_switches_since_start\":%llu,\"last_disconnect_reason\":\"%s\",\"rtt\":null,\"loss\":null,\"version\":\"%s\",\"health_policy\":\"%s\",\"maintenance_until\":%llu,\"platform\":\"%s\",\"host_id\":\"%s\",\"installation_id\":\"%s\",\"boot_id\":\"%s\",\"distribution\":\"%s\",\"distribution_version\":\"%s\",\"install_kind\":\"%s\",\"native_upgrade\":%s,\"native_job\":\"%s\",\"native_state\":\"%s\"}",
+                printed?",":"",e->id,e->community_name,ip,remote,port,state,proto,age,rec,sw,reason,ver,hp,(unsigned long long)e->maintenance_until,platform,hi->host,hi->installation,hi->boot,hi->distribution,hi->release,hi->kind,c&&c->update_capable&&c->update_seen&&now_sec()-c->update_seen<=20?"true":"false",c?c->update_report.id:"",c?c->update_report.state:"");
             else if(csv)APP("%s,%s,%s,%s,%u,%s,%s,%llu,%llu,%llu,%s,%s,%s,%llu\n",e->id,e->community_name,ip,remote,port,state,proto,age,rec,sw,reason,ver,hp,(unsigned long long)e->maintenance_until);
             else APP("%-*s %-*s %-15s %-21s %-9s %-5s %12llu %12llu %12llu %-24s %-24s %s\n",iw,e->id,cw,e->community_name,ip,ep,state,proto,age,rec,sw,reason,ver,hp);
             if(single) {
@@ -899,7 +1006,7 @@ int main(int argc,char **argv) {
         int timeout=250;size_t nfds=5;
         sample_history(s);
         if(reloading){reloading=0;s->reload_ok=reload(s,0,NULL,0);}
-        p2p_tick(s);
+        p2p_tick(s);native_tick(s);
         pf[0]=(struct pollfd){lfd,POLLIN,0};pf[1]=(struct pollfd){mfd,ctl<0?POLLIN:0,0};
         pf[2]=(struct pollfd){ctl,POLLIN,0};pf[3]=(struct pollfd){ufd,POLLIN,0};
         pf[4]=(struct pollfd){s->p2p_fd,POLLIN,0};

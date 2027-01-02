@@ -15,5 +15,24 @@ fi
 if [ ! -e /var/lib/n2n-central ] && [ ! -L /var/lib/n2n-central ]; then
     install -d -m 0700 -o n2n-central -g n2n-central /var/lib/n2n-central
 fi
+# Host ID is separate from enrollment credentials and survives package upgrades.
+# Refuse symlink or non-root-owned config directory; never overwrite an identity.
+if [ -d /etc/n2n-central ] && [ ! -L /etc/n2n-central ] &&
+   [ "$(stat -c %u /etc/n2n-central)" = 0 ] &&
+   [ ! -e /etc/n2n-central/host-id ] && [ ! -L /etc/n2n-central/host-id ]; then
+    (umask 077
+     tmp=$(mktemp /etc/n2n-central/.host-id.XXXXXXXX)
+     trap 'rm -f "$tmp"' EXIT HUP INT TERM
+     cat /proc/sys/kernel/random/uuid > "$tmp"
+     ln "$tmp" /etc/n2n-central/host-id || [ -f /etc/n2n-central/host-id ])
+fi
+# Root-owned native update data, separate from the unprivileged Web service.
+# Merely installing the package does not enable remote updates.
+for dir in /var/lib/n2n-central-native /var/lib/n2n-central-native/inbox /var/lib/n2n-central-native/ready /var/lib/n2n-central-native/txn; do
+    if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then install -d -m 0700 -o root -g root "$dir"; fi
+    if [ -L "$dir" ] || [ ! -d "$dir" ] || [ "$(stat -c '%u:%a' "$dir")" != "0:700" ]; then
+        echo "Unsafe native update directory: $dir" >&2; exit 1
+    fi
+done
 if [ -d /run/systemd/system ]; then systemctl daemon-reload || echo "Warning: daemon-reload failed; retry on running systemd" >&2; fi
 

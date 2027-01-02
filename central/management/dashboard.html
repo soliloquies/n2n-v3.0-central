@@ -228,8 +228,90 @@ const editBtns=(kind,id)=>actions(button("Edit",()=>editor(kind,id)),button("Del
 async function toggleCredential(row){const c=await api("configuration");const r=c.resources.find(r=>r.kind==="edge"&&r.id===row.edge);if(!r)throw Error(tr("No records"));const enabled=String(r.fields.enabled??"true")==="true",body={kind:"edge",id:r.id,verb:"update",fields:{enabled:!enabled},revision:c.revision};await api("operation",{...body,action:"preview"});confirmAction(enabled?"Disable key":"Enable key",enabled?"Disable this Edge without deleting its grant. It will no longer be authorized until enabled.":"Enable this Edge using its existing grant.",{...body,action:"apply"})}
 function keyManagement(c){const rows=c.resources.filter(r=>r.kind==="edge").map(r=>({edge:r.id,community:r.fields.community,virtual_ip:r.fields.ip,enabled:String(r.fields.enabled??"true")==="true",credential:r.key_fingerprint?"configured":"missing",key_fingerprint:r.key_fingerprint??"N/A"}));const items=r=>actions(button(r.enabled?"Disable key":"Enable key",()=>toggleCredential(r)),...(session.enrollment_enabled?[button("Rotate key",()=>editor("edge",r.edge,"rotate"))]:[]),button("Revoke & delete",()=>editor("edge",r.edge,"delete"),"danger"));const root=el("div");root.append(notice("Only the grant fingerprint is shown. Private enrollment keys cannot be retrieved; rotation replaces the old credential."),searchTable(rows,col("edge","community","virtual_ip","enabled","credential","key_fingerprint"),items,session.enrollment_enabled?[button("Issue key / add Edge",()=>editor("edge","","create"),"primary")]:[]));return root}
 let requestedUpgradeEdge=null;
+// Inventory is observational only: authenticated Edge self-report is not
+// authorization to install on a host. Never merge unknown IDs.
+function nativeHostRows(nodes){
+ const valid=v=>typeof v==="string"&&/^[0-9a-f]{32}$/.test(v);
+ const hostBoots=new Map(), groups=new Map();
+ for(const n of nodes){
+   if(n.state==="online"&&valid(n.host_id)&&valid(n.boot_id)){
+     if(!hostBoots.has(n.host_id))hostBoots.set(n.host_id,new Set());
+     hostBoots.get(n.host_id).add(n.boot_id);
+   }
+ }
+ for(const n of nodes){
+   const known=valid(n.host_id)&&valid(n.installation_id);
+   const k=known?n.host_id+":"+n.installation_id:"edge:"+n.edge;
+   if(!groups.has(k))groups.set(k,{host:known?n.host_id:"UNKNOWN",installation:known?n.installation_id:"UNKNOWN",members:[]});
+   groups.get(k).members.push(n);
+ }
+ const values=(rows,fn)=>[...new Set(rows.map(fn).filter(Boolean))].join(", ")||"UNKNOWN";
+ const result=[];
+ for(const g of groups.values()){
+   const online=g.members.filter(n=>n.state==="online");
+   const duplicate=(hostBoots.get(g.host)||new Set()).size>1;
+   const mixed= ["distribution","distribution_version","platform","install_kind"].some(k=>new Set(online.map(n=>n[k]).filter(Boolean)).size>1);
+   result.push({host:g.host,installation:g.installation,edges:g.members.map(n=>n.edge).join(", "),
+      platform:values(g.members,n=>[n.distribution,n.distribution_version,n.platform].filter(x=>x&&x!=="UNKNOWN").join(" ")),
+      kind:values(g.members,n=>n.install_kind),version:values(online,n=>n.version),
+      online:online.length+"/"+g.members.length,inventory_state:duplicate?"Host ID conflict":mixed?"Platform conflict":g.host==="UNKNOWN"?"Identity unknown":online.length!==g.members.length?"Partial / stale":"Discovered",
+      last_state:values(online,n=>n.native_state),
+      repo_platform:online.length?([online[0].distribution,online[0].distribution_version,"amd64",online[0].install_kind].join("-")):"",
+      self_update:!duplicate&&!mixed&&g.host!=="UNKNOWN"&&online.length===g.members.length&&online.every(n=>n.native_upgrade===true)&&new Set(online.map(n=>n.version)).size===1?"Ready":"Not available"});
+ }
+ return result;
+}
+function nativeHostInventory(nodes,releases=[],supported=false){
+ const box=el("div"), rows=nativeHostRows(nodes);
+ const hostCounts=new Map();for(const r of rows)hostCounts.set(r.host,(hostCounts.get(r.host)||0)+1);
+ for(const r of rows)if(hostCounts.get(r.host)>1&&r.host!=="UNKNOWN")r.self_update="Not available";
+ box.append(notice("Self-reported host and installation identities; offline records may be stale. Shared IDs are not upgrade authorization."),cards({hosts:new Set(rows.filter(r=>r.host!=="UNKNOWN").map(r=>r.host)).size,installations:rows.filter(r=>r.installation!=="UNKNOWN").length,edges:nodes.length}),table(rows,col("host","installation","edges","platform","kind","version","online","inventory_state","self_update","last_state"),r=>{
+   if(!supported||!session.write_enabled||session.upgrades_enabled||r.self_update!=="Ready")return el("span","—","muted");
+   return actions(button("Upgrade host",()=>nativeUpgradeDialog(r,releases),"primary"));
+ }));
+ return box;
+}
+function nativeUpgradeDialog(row,releases){
+ const choices=releases.filter(r=>r.platform===row.repo_platform&&r.version!==row.version);
+ const rollbackPresent=releases.some(r=>r.platform===row.repo_platform&&r.version===row.version);
+ const body=el("div"),v=session.native_repository?field("Approved version","version","select","",[["","—"],...choices.map(r=>[r.version,r.version])]):field("Approved version","version","text","");
+ body.append(notice("One installation, all running Edge instances. Both target and rollback packages must be signed. VPN connectivity will be interrupted during installation."),el("p",row.edges),v);
+ if(session.native_repository&&!rollbackPresent)body.append(notice("The current version is not in the signed repository; import its rollback package first.",true));
+ if(session.native_repository&&!choices.length)body.append(notice("No matching signed target version in repository.",true));
+ const submit=button("Confirm",async()=>{
+   const version=v.querySelector("input,select").value;
+   if(!/^v3\.0-central\.3-dev\.(?:[7-9]|[1-9][0-9])$/.test(version)||version===row.version)throw Error(tr("Select a native-capable target version"));
+   const d=await api("operation",{action:"native-schedule",host:row.host,installation:row.installation,version,confirm:true});modal.close();toast(d.result||"Operation recorded");await load(current);
+ },"primary");
+ // button() re-enables only after running; initial disabled state blocks missing rollback.
+ if(session.native_repository&&(!rollbackPresent||!choices.length))submit.disabled=true;
+ showDialog("Queue host upgrade",body,[button("Cancel",()=>modal.close()),submit]);
+}
+function nativeTaskTable(jobs){
+ return table(jobs.slice().reverse(),col("host","edges","from","version","state","report_version","id"),r=>{
+   const list=[button("Details",()=>showDialog("Upgrade task",rawDetails(r),[button("Done",()=>modal.close())],true))];
+   if(session.write_enabled&&!r.reviewed&&["failed","rolled-back","recovery-required","unknown"].includes(r.state))list.push(button("Review",()=>confirmAction("Review failed task","Confirm local state has been checked and allow the next queued task.",{action:"native-review",id:r.id})));
+   return actions(...list);
+ });
+}
+function nativeReleasePanel(releases){
+ const body=el("div"),grid=el("div",undefined,"formgrid");const files=[];
+ for(const label of ["Package file","Signed manifest","Detached signature"]){
+   const wrap=el("label",undefined,"field"),f=el("input");f.type="file";wrap.append(el("span",label),f);grid.append(wrap);files.push(f);
+ }
+ const encode=async file=>{const a=new Uint8Array(await file.arrayBuffer());if(a.length>8192)throw Error("Metadata too large");return btoa(String.fromCharCode(...a))};
+ body.append(notice("Import a signed package once into the immutable repository. The matching previous version is required for rollback."),grid,button("Import signed release",async()=>{
+   if(files.some(f=>!f.files.length))throw Error(tr("Choose all three release files"));
+   const pkg=files[0].files[0];if(pkg.size>64*1024*1024)throw Error("Package too large");
+   const response=await fetch("/api/native-release",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/octet-stream","X-Central-CSRF":session.csrf,"X-Central-Manifest":await encode(files[1].files[0]),"X-Central-Signature":await encode(files[2].files[0])},body:pkg});
+   const data=await response.json();if(!response.ok)throw Error(data.error||"Import failed");toast("Operation recorded");await load(current);
+ },"primary"),table(releases,col("version","platform","size","sha256")));
+ return body;
+}
+Object.assign(locale,{"Discovered installations":"自动识别的安装实例","Native host inventory is read-only in this preview. Remote installation is not enabled; legacy signed agent upgrades remain optional.":"本预览版原生宿主机清单仅供查看，尚未启用原生远程安装；旧签名代理升级仍可选用。","Self-reported host and installation identities; offline records may be stale. Shared IDs are not upgrade authorization.":"宿主机及安装标识由 Edge 上报，离线记录可能过期。共同标识不代表升级授权。","installation":"安装标识","inventory state":"清单状态","self update":"原生升级","Host ID conflict":"宿主机 ID 冲突","Platform conflict":"平台冲突","Identity unknown":"标识未知","Partial / stale":"部分在线 / 过期","Discovered":"已识别","Not available":"尚不可用","installations":"安装实例数","hosts":"宿主机数"});
+Object.assign(locale,{"Ready":"就绪","Native upgrade tasks":"原生升级任务","Signed release repository":"签名版本仓库","Import signed release":"导入签名版本","Package file":"软件包文件","Signed manifest":"签名清单","Detached signature":"独立签名文件","One installation, all running Edge instances. Both target and rollback packages must be signed. VPN connectivity will be interrupted during installation.":"同一安装环境下全部运行实例统一升级。目标包及回滚包必须签名；安装过程中 VPN 会短时中断。","The current version is not in the signed repository; import its rollback package first.":"当前版本不在签名仓库中，请先导入其回滚包。","No matching signed target version in repository.":"版本仓库暂无匹配的签名目标版本。","Select a native-capable target version":"请选择支持原生升级的目标版本","Upgrade the Supernode core to enable native task scheduling.":"请升级 Supernode 核心以启用原生任务调度。","Import a signed package once into the immutable repository. The matching previous version is required for rollback.":"每个签名软件包只需导入一次，请保留匹配的旧版用于回滚。","Choose all three release files":"请选择全部三个制品文件","recovery-required":"需要人工恢复","downloading":"下载中","unknown":"状态未知","report version":"上报版本","last state":"最近任务状态","from":"原版本","size":"大小"});
 function upgradeEdge(edge){requestedUpgradeEdge=edge;return go("upgrades")}
-function opBtns(row){const items=[button("Details",()=>detail(row))];if(session.write_enabled)items.push(button("Reconnect",()=>confirmAction("Reconnect "+row.edge,"Only this Edge connection will be closed. It may reconnect automatically.",{action:"reconnect-edge",id:row.edge})));if(session.upgrades_enabled)items.push(button("Upgrade host",()=>upgradeEdge(row.edge)));if(session.config_enabled)items.push(button("Edit",()=>editor("edge",row.edge)),...(session.enrollment_enabled?[button("Rotate key",()=>editor("edge",row.edge,"rotate"))]:[]),button("Delete",()=>editor("edge",row.edge,"delete"),"danger"));return actions(...items)}
+function opBtns(row){const items=[button("Details",()=>detail(row))];if(session.write_enabled)items.push(button("Reconnect",()=>confirmAction("Reconnect "+row.edge,"Only this Edge connection will be closed. It may reconnect automatically.",{action:"reconnect-edge",id:row.edge})));if(session.role==="admin")items.push(button("Upgrade host",()=>upgradeEdge(row.edge)));if(session.config_enabled)items.push(button("Edit",()=>editor("edge",row.edge)),...(session.enrollment_enabled?[button("Rotate key",()=>editor("edge",row.edge,"rotate"))]:[]),button("Delete",()=>editor("edge",row.edge,"delete"),"danger"));return actions(...items)}
 function diagnosticForm(key,fields){const form=el("div"),grid=el("div",undefined,"formgrid"),out=el("pre");for(const [label,k] of fields)grid.append(field(label,k,"text",""));form.append(grid,button("Evaluate",async()=>{const params=new URLSearchParams();for(const input of grid.querySelectorAll("input"))params.set(input.name,input.value);out.textContent=display(await api(key+"?"+params.toString()))},"primary"),out);return form}
 function barChart(groups){const root=el("div"),total=groups.reduce((n,r)=>n+Number(r[1]||0),0);for(const [name,value] of groups){const row=el("div",undefined,"chart-row"),label=el("div"),track=el("div",undefined,"bar-track"),fill=el("span");label.append(el("span",name),el("strong",value));fill.style.width=(total?100*Number(value)/total:0)+"%";track.append(fill);row.append(label,track);root.append(row)}return root}
 function counts(rows,key){const out=new Map();for(const r of rows){const k=r[key]??"UNKNOWN";out.set(k,(out.get(k)||0)+1)}return [...out.entries()]}
@@ -290,7 +372,12 @@ else if(key==="candidates"){const [c,r]=await Promise.all([api(key),api("p2p")])
 else if(key==="keys"){if(!session.config_enabled)result.push(panel("Enrollment keys",notice("Managed configuration is not enabled.")));else{const c=await api("configuration");if(request!==seq)return;result.push(panel("Enrollment keys",keyManagement(c)))}}
 else if(key==="deployment"){const rows=await api("nodes");if(request!==seq)return;result.push(panel("Deployment commands",deployment(rows)))}
 else if(key==="audit"){const events=await fetchHistoricalData("events");if(request!==seq)return;result.push(panel("Network events (24h)",events===null?notice("Historical data unavailable"):searchTable(events.slice().reverse().map(r=>({...r,time:new Date(Number(r.time)*1000).toLocaleString(prefs.lang)})),col("time","event","edge","community","transport","planned","reason"),null,[button("Export snapshot",()=>downloadJson("central-events.json",events))])));if(session.role==="admin"){const records=await api("audit");if(request!==seq)return;result.push(panel("Management audit",searchTable(records.slice().reverse().map(r=>({...r,time:new Date(r.time*1000).toLocaleString(prefs.lang)})),col("time","actor","action","target","phase","detail"),null,[button("Export snapshot",()=>downloadJson("central-audit.json",records))])))}}
-else if(key==="upgrades"){if(!session.upgrades_enabled)result.push(panel("Upgrade management",notice("No host upgrade agents configured.")));else{const [jobs,hosts,nodes]=await Promise.all([api("upgrades"),api("upgrade-hosts"),api("nodes")]);if(request!==seq)return;const box=el("div"),form=el("div",undefined,"formgrid");const hf=field("Host","host","select","",hosts.map(h=>[h.host,h.host+" · "+h.edges.join(", ")])),vf=field("Approved version","version","text","");if(requestedUpgradeEdge){const h=hosts.find(h=>h.edges.includes(requestedUpgradeEdge));hf.querySelector("select").value=h?h.host:"";if(!h)box.append(notice("No enrolled host agent for this Edge.",true));requestedUpgradeEdge=null}const info=el("div");const target=vf.querySelector("input");
+else if(key==="upgrades"){const discovered=await api("nodes");let nativeJobs=null,releases=[];try{nativeJobs=await api("native-upgrades")}catch(_){/* Older core. */}if(session.native_repository)releases=await api("native-releases");if(request!==seq)return;
+result.push(panel("Discovered installations",nativeHostInventory(discovered,releases,nativeJobs!==null)));
+if(nativeJobs!==null)result.push(panel("Native upgrade tasks",nativeTaskTable(nativeJobs)));
+else result.push(panel("Upgrade management",notice("Upgrade the Supernode core to enable native task scheduling.")));
+if(session.native_repository)result.push(panel("Signed release repository",nativeReleasePanel(releases)));
+if(!session.upgrades_enabled){if(requestedUpgradeEdge)requestedUpgradeEdge=null;}else{const [jobs,hosts,nodes]=await Promise.all([api("upgrades"),api("upgrade-hosts"),api("nodes")]);if(request!==seq)return;const box=el("div"),form=el("div",undefined,"formgrid");const hf=field("Host","host","select","",hosts.map(h=>[h.host,h.host+" · "+h.edges.join(", ")])),vf=field("Approved version","version","text","");if(requestedUpgradeEdge){const h=hosts.find(h=>h.edges.includes(requestedUpgradeEdge));hf.querySelector("select").value=h?h.host:"";if(!h)box.append(notice("No enrolled host agent for this Edge.",true));requestedUpgradeEdge=null}const info=el("div");const target=vf.querySelector("input");
 function showHost(){const h=hosts.find(h=>h.host===hf.querySelector("select").value);info.replaceChildren();if(!h)return;info.append(cards({agent_state:h.agent_state||"unknown",installed_version:h.installed_version||"UNKNOWN",approved_versions:(h.approved_versions||[]).join(", ")||"—"}));const versions=(h.approved_versions||[]).filter(v=>v!==h.installed_version);if(versions.length){const chooser=field("Select locally approved version","approved","select","",[["","—"],...versions.map(v=>[v,v])]);chooser.querySelector("select").onchange=e=>{if(e.target.value)target.value=e.target.value};info.append(chooser)}}
 hf.querySelector("select").onchange=showHost;showHost();form.append(hf,vf);box.append(notice("Host agents must have locally approved signed packages, including the rollback version. Queue concurrency is one."),form,info,button("Queue upgrade",()=>confirmAction("Queue host upgrade","The opt-in host agent will process this version when all local approval checks pass.",{action:"upgrade-schedule",host:hf.querySelector("select").value,version:vf.querySelector("input").value}),"primary"));const batch=el("div"),picked=[];const grid=el("div",undefined,"formgrid");for(const h of hosts){const f=field(h.host+" · "+h.edges.join(", "),h.host,"checkbox",false),i=f.querySelector("input");i.onchange=()=>{if(i.checked)picked.push(h.host);else picked.splice(picked.indexOf(h.host),1);order.textContent=picked.join(" → ")||"—"};grid.append(f)}const order=el("p","—");batch.append(notice("Select hosts in canary order"),grid,order,button("Queue selected hosts",()=>{if(!picked.length)throw Error(tr("Select hosts in canary order"));confirmAction("Batch upgrade",tr("Upgrade all Edge instances on selected hosts. First host is canary; failures pause queue.")+" "+picked.join(" → "),{action:"upgrade-batch",hosts:picked.slice(),version:vf.querySelector("input").value})},"primary"));result.push(panel("Schedule upgrade",box),panel("Batch upgrade",batch),panel("Host inventory",table(hosts,col("host","edges","arch","kind","agent_state","installed_version","approved_versions"))),panel("Running Edge versions",table(nodes,col("edge","community","state","version"))),panel("Tasks",searchTable(jobs.slice().reverse(),col("host","version","state","edges","id"),r=>actions(button("Details",()=>showDialog("Upgrade task",rawDetails(r),[button("Done",()=>modal.close())],true)),...(["claimed","verifying","installing","confirming"].includes(r.state)?[button("Mark interrupted",()=>confirmAction("Mark interrupted","Only after independently confirming the host agent stopped. This does not stop installation or retry the task.",{action:"upgrade-interrupt",id:r.id}),"danger")]:[]),...(r.state==="queued"?[button("Cancel",()=>confirmAction("Cancel task","Cancel only this queued upgrade.",{action:"upgrade-cancel",id:r.id}))]:["failed","interrupted","rolled-back"].includes(r.state)&&!r.reviewed?[button("Review",()=>confirmAction("Review failed task","Confirm local state has been checked and allow the next queued task.",{action:"upgrade-review",id:r.id}))]:[]))))) }}
 else if(key==="settings"){result.push(panel("Appearance",appearance()));const box=el("div");box.append(notice("Reload checks the on-disk configuration; listener or identity changes may require a supervised restart."));const output=el("pre");box.append(actions(button("Reload preview",async()=>{output.textContent=await api("reload-preview")}),...(session.write_enabled?[button("Apply reload",()=>confirmAction("Apply reload","The running configuration will be updated. Review the preview first.",{action:"reload"}),"primary")]:[])),output);result.push(panel("Configuration controls",box));if(session.config_enabled){const c=await api("configuration");if(request!==seq)return;result.push(panel("Configuration revisions",cards({disk:c.revision,running:c.active_revision})),panel("Managed resources",table(c.resources.map(r=>({kind:r.kind,id:r.id,fields:r.fields})),col("kind","id","fields"),r=>editBtns(r.kind,r.id))))}}

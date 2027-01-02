@@ -1,0 +1,17 @@
+[Unit]
+Description=n2n Central native Edge upgrade and crash recovery
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/n2n-central/native-upgrade.conf
+
+[Service]
+Type=oneshot
+UMask=0077
+# Constant local paths: execute the retained same-binary recovery copy if
+# package replacement was interrupted. No remote values enter the shell.
+ExecStart=/bin/sh -c 'if test -f /var/lib/n2n-central-native/journal && test -x /var/lib/n2n-central-native/recovery-edge; then exec /var/lib/n2n-central-native/recovery-edge --self-update; else exec /usr/local/sbin/n2n-central-edge --self-update; fi'
+TimeoutStartSec=2400
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

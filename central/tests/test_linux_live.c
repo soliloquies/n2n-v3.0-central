@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "../src/linux_runtime.h"
+#include "central_host.h"
 #include <assert.h>
 #undef NDEBUG
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x);exit(1);}}while(0)
@@ -102,7 +103,22 @@ int main(int argc,char **argv) {
     CHECK(read_frame(&a,buf,&m)&&m.length==20&&!memcmp(m.payload,packet,20));
     control(argv[5],"route-get VPN 10.0.0.3","owner=two");
     control(argv[5],"routes json","10.0.0.0/28");
+    for(unsigned i=0;i<2;i++){
+        peer *p=i?&b:&a;
+        send_frame(p,CENTRAL_MSG_PING,host_cap,8);
+        CHECK(read_frame(p,buf,&m)&&m.type==CENTRAL_MSG_PONG&&!memcmp(m.payload,host_ack,8));
+        central_host_info hi={0};
+        strcpy(hi.host,"1234567890abcdef1234567890abcdef");
+        strcpy(hi.installation,"abcdef1234567890abcdef1234567890");
+        strcpy(hi.boot,"1234567890abcdef1234567890abcdef");
+        strcpy(hi.distribution,"debian");strcpy(hi.release,"12");strcpy(hi.kind,"deb");
+        send_frame(p,CENTRAL_MSG_HOST_INFO,(const uint8_t *)&hi,sizeof(hi));
+        send_frame(p,CENTRAL_MSG_PING,challenge,8);
+        CHECK(read_frame(p,buf,&m)&&m.type==CENTRAL_MSG_PONG&&!memcmp(m.payload,challenge,8));
+    }
     control(argv[5],"list-json","remote_ip");
+    control(argv[5],"list-json","abcdef1234567890abcdef1234567890");
+    control(argv[5],"list-json","\"distribution_version\":\"12\"");
     control(argv[5],"health-json","HEALTHY");
     /* Spoof both IPv4 and MAC; cross-community. */
     memcpy(packet+12,b.a.ip,4);memcpy(packet+16,c.a.ip,4);

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "central_wire.h"
+#include "central_host.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +49,16 @@ int main(void) {
     CHECK(n&&central_wire_datagram(buf,n,&m)&&central_wire_decode_assignment(&m,&a));
     CHECK(a.ip[0]==10&&a.ip[3]==2&&a.mac[0]==2&&a.prefix==24&&!strcmp(a.community,"test"));
     buf[CENTRAL_WIRE_HEADER+4]=0;CHECK(!central_wire_datagram(buf,n,&m));
+    central_host_info hi={0};
+    strcpy(hi.host,"1234567890abcdef1234567890abcdef");
+    strcpy(hi.installation,"abcdef1234567890abcdef1234567890");
+    strcpy(hi.distribution,"debian");strcpy(hi.release,"12");strcpy(hi.kind,"deb");
+    n=central_wire_encode(CENTRAL_MSG_HOST_INFO,(const uint8_t *)&hi,sizeof(hi),buf,sizeof(buf));
+    CHECK(n==CENTRAL_WIRE_HEADER+CENTRAL_HOST_SIZE&&central_wire_datagram(buf,n,&m));
+    hi.release[0]='"';
+    CHECK(!central_wire_encode(CENTRAL_MSG_HOST_INFO,(const uint8_t *)&hi,sizeof(hi),buf,sizeof(buf)));
+    hi.release[0]='1';memset(hi.kind,'x',sizeof(hi.kind));
+    CHECK(!central_wire_encode(CENTRAL_MSG_HOST_INFO,(const uint8_t *)&hi,sizeof(hi),buf,sizeof(buf)));
     free(auth);
     puts("Central wire framing and server assignment checks: PASS");
     return 0;

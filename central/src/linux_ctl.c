@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "linux_history.h"
+#include "central_update.h"
 typedef struct {
     char id[64],community[64],proto[8];
     long long last,covered,online,expected,expected_online,planned_time,exempt_time,offline_start,recovery_total,recovery_max;
@@ -158,7 +159,7 @@ static int usage(void) {
           "health [--json] | paths [--community NAME] | routes [--community NAME|--edge ID|--json] | route-get --community NAME IP | acl [--community NAME] [--statistics]\n"
           "communities | config-revision | acl-test EDGE SRC DST\n"
           "stability [ID] [--period 24h|72h|7d] [--community NAME] [--local] [--json]\n"
-          "events [ID] [--last N] [--since 24h] [--community NAME] | watch [--interval SECONDS]\n",stderr);
+          "native-upgrades | native-upgrade HOST INSTALLATION VERSION | native-review JOB\n          events [ID] [--last N] [--since 24h] [--community NAME] | watch [--interval SECONDS]\n",stderr);
     return 1;
 }
 int main(int argc,char **argv) {
@@ -176,6 +177,13 @@ int main(int argc,char **argv) {
         unsigned long interval=5;char *end;
         if(i<argc){if(argc-i!=2||strcmp(argv[i],"--interval"))return usage();interval=strtoul(argv[i+1],&end,10);if(*end||!interval||interval>3600)return usage();}
         do{if(query(path,"status"))return 1;fflush(stdout);sleep((unsigned)interval);}while(1);
+    }
+    if(!strcmp(command,"native-upgrades")&&i==argc)return query(path,"native-upgrades-json");
+    if(!strcmp(command,"native-upgrade")&&argc-i==3&&strlen(argv[i])==32&&strlen(argv[i+1])==32&&strlen(argv[i+2])<32){
+        snprintf(cmd,sizeof(cmd),"native-upgrade %s %s %s",argv[i],argv[i+1],argv[i+2]);return query(path,cmd);
+    }
+    if(!strcmp(command,"native-review")&&argc-i==1&&strlen(argv[i])==32){
+        snprintf(cmd,sizeof(cmd),"native-review %s",argv[i]);return query(path,cmd);
     }
     if(!strcmp(command,"list")){
         const char *mode=isatty(STDOUT_FILENO)?"list-wide":"list";

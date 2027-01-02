@@ -27,8 +27,8 @@ BOOL = {"allow-p2p", "enabled", "health-optional"}
 READ = {"status": "status", "health": "health-json", "nodes": "list-json",
         "paths": "paths-json", "candidates": "p2p-candidates", "routes": "routes json",
         "acl": "acl", "statistics": "statistics", "revision": "config-revision",
-        "reload-preview": "reload-diff", "communities": "communities-json", "p2p": "p2p-wide"}
-JSON_KEYS = {"health", "nodes", "routes", "paths", "communities"}
+        "reload-preview": "reload-diff", "communities": "communities-json", "p2p": "p2p-wide", "native-upgrades": "native-upgrades-json"}
+JSON_KEYS = {"health", "nodes", "routes", "paths", "communities", "native-upgrades"}
 
 class Rejected(ValueError):
     pass
@@ -375,6 +375,32 @@ class Controller:
         if not isinstance(body, dict):
             raise Rejected("invalid operation")
         action = body.get("action")
+        if action in ("native-schedule", "native-review"):
+            if body.get("confirm") is not True:
+                raise Rejected("explicit confirmation required")
+            def ident(value):
+                if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+                    raise Rejected("invalid native identity")
+                return value
+            if action == "native-schedule":
+                host, installation = ident(body.get("host")), ident(body.get("installation"))
+                version = body.get("version")
+                if not isinstance(version, str) or not re.fullmatch(r"v3\.0-central\.3-dev\.(?:[7-9]|[1-9][0-9])", version):
+                    raise Rejected("native-capable version required")
+                target = host + "/" + installation
+                cmd = "native-upgrade {} {} {}".format(host, installation, version)
+            else:
+                target = ident(body.get("id"))
+                cmd = "native-review " + target
+            with self.lock():
+                self.audit(action, target, "requested")
+                try:
+                    result = self.call(cmd)
+                except (OSError, Rejected, Uncertain):
+                    self.audit(action, target, "not-confirmed")
+                    raise
+                self.audit(action, target, "confirmed", result)
+                return {"result": result}
         if action in ("reconnect-edge", "reconnect-community", "reload"):
             if body.get("confirm") is not True:
                 raise Rejected("explicit confirmation required")

@@ -19,6 +19,7 @@ from urllib.parse import urlsplit, parse_qs
 from control import Controller, READ, Rejected, Uncertain, private_read
 from verify_upgrade import unique
 from upgrades import UpgradeQueue
+from native_repo import NativeRepository, MAX_PACKAGE
 
 MAX_BODY = 32768
 
@@ -28,7 +29,7 @@ def token_read(path):
         raise ValueError("use a random printable token of at least 32 characters")
     return token
 
-def handler(controller, admin, viewer, origin, queue=None):
+def handler(controller, admin, viewer, origin, queue=None, native_repo=None):
     page = Path(__file__).with_name("dashboard.html").read_bytes()
     icon = Path(__file__).with_name("icon.svg").read_bytes()
     csrf = secrets.token_urlsafe(32)
@@ -112,6 +113,7 @@ def handler(controller, admin, viewer, origin, queue=None):
                                      "enrollment_enabled": role == "admin" and bool(controller.edges and controller.identity and controller.state),
                                      **({"enrollment_server": controller.enrollment_server or ""} if role == "admin" else {}),
                                      "upgrades_enabled": role == "admin" and queue is not None,
+                                     "native_repository": role == "admin" and native_repo is not None,
                                      **({"csrf": csrf} if role == "admin" else {})})
             elif path in ("/api/route-get","/api/acl-test"):
                 try:
@@ -120,8 +122,14 @@ def handler(controller, admin, viewer, origin, queue=None):
                     self.failure(exc)
             elif path.startswith("/api/"):
                 key = path[5:]
-                if key in ("configuration", "audit", "upgrades", "upgrade-hosts") and role != "admin":
+                if key in ("configuration", "audit", "upgrades", "upgrade-hosts", "native-upgrades", "native-releases") and role != "admin":
                     self.send_json(403, {"error": "admin required"})
+                    return
+                if key == "native-releases":
+                    try:
+                        self.send_json(200, native_repo.inventory() if native_repo else [])
+                    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                        self.failure(exc)
                     return
                 if key in ("upgrades", "upgrade-hosts") and queue:
                     try:
@@ -156,6 +164,22 @@ def handler(controller, admin, viewer, origin, queue=None):
                         not hmac.compare_digest(self.headers.get("X-Central-CSRF", ""), csrf)):
                     self.send_json(403, {"error": "origin or CSRF check failed"})
                     return
+                if self.path == "/api/native-release":
+                    if not native_repo or self.headers.get_content_type() != "application/octet-stream" or self.headers.get("Transfer-Encoding"):
+                        self.send_json(415, {"error":"native repository or binary upload unavailable"})
+                        return
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                        if not 0 < length <= MAX_PACKAGE:
+                            raise Rejected("invalid package size")
+                        with controller.lock():
+                            result = native_repo.import_stream(self.rfile, length, self.headers.get("X-Central-Manifest", ""), self.headers.get("X-Central-Signature", ""))
+                            controller.audit("native-release-import", result["version"], "confirmed", result["platform"])
+                        self.send_json(200, result)
+                    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                        self.failure(exc)
+                    self.close_connection = True
+                    return
                 if self.path != "/api/operation":
                     self.send_json(404, {"error": "not found"})
                     return
@@ -180,6 +204,8 @@ def handler(controller, admin, viewer, origin, queue=None):
                                  "/api/agent/report": lambda: queue.report(identity, body),
                                  "/api/agent/heartbeat": lambda: queue.heartbeat(identity, body)}[self.path]
                     result = operation()
+                elif queue and body.get("action") == "native-schedule":
+                    raise Rejected("disable legacy agent queue before native scheduling")
                 elif queue and body.get("action") in ("upgrade-schedule", "upgrade-batch", "upgrade-cancel", "upgrade-review", "upgrade-interrupt"):
                     operation = {"upgrade-schedule": queue.schedule, "upgrade-batch": queue.schedule_batch, "upgrade-cancel": queue.cancel,
                                  "upgrade-review": queue.review, "upgrade-interrupt": queue.interrupt}[body["action"]]
@@ -213,6 +239,8 @@ def main():
     p.add_argument("--enrollment-server", help="public hostname:port for generated Edge configuration")
     p.add_argument("--upgrade-agents", help="private host agent inventory JSON")
     p.add_argument("--binary-dir", default="/usr/local/sbin")
+    p.add_argument("--native-repository", help="owned immutable signed package repository served by HTTPS proxy")
+    p.add_argument("--native-release-key", help="trusted release public key for repository validation")
     a = p.parse_args()
     if not ipaddress.IPv4Address(a.bind).is_loopback and not a.origin:
         p.error("non-loopback bind requires explicit --origin; restrict access to a trusted network or TLS proxy")
@@ -228,13 +256,16 @@ def main():
     if a.upgrade_agents and (not controller.state or not a.origin or not a.origin.startswith("https://")):
         p.error("agent API requires private state directory and configured HTTPS origin")
     queue = UpgradeQueue(controller, a.upgrade_agents) if a.upgrade_agents else None
+    if bool(a.native_repository) != bool(a.native_release_key) or (a.native_repository and not controller.state):
+        p.error("native repository requires repository directory, trusted public key and private state")
+    native_repo = NativeRepository(a.native_repository, a.native_release_key) if a.native_repository else None
     origin = a.origin or "http://{}:{}".format(a.bind, a.port)
     class LocalServer(HTTPServer):
         def get_request(self):
             connection, address = super().get_request()
             connection.settimeout(5)
             return connection, address
-    with LocalServer((a.bind, a.port), handler(controller, admin, viewer, origin, queue)) as server:
+    with LocalServer((a.bind, a.port), handler(controller, admin, viewer, origin, queue, native_repo)) as server:
         server.serve_forever()
 
 if __name__ == "__main__":

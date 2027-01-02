@@ -34,7 +34,7 @@ case "${1:-}" in
         install -m 0755 "n2n-central-$name" "$tmp"
         mv -f "$tmp" "$dst"
     done
-    for unit in n2n-central-edge.service n2n-central-edge@.service n2n-central-supernode.service; do
+    for unit in n2n-central-edge.service n2n-central-edge@.service n2n-central-supernode.service n2n-central-native-update.service n2n-central-native-update.path; do
         install -m 0644 "$unit" "/usr/lib/systemd/system/$unit"
     done
     for file in *.example *.md COPYING OPENSSL-LICENSE.txt BUILD-INFO.txt; do
@@ -51,7 +51,7 @@ case "${1:-}" in
  uninstall)
     sh stop.sh
     for name in edge supernode ctl keygen; do rm -f "/usr/local/sbin/n2n-central-$name"; done
-    for unit in n2n-central-edge.service n2n-central-edge@.service n2n-central-supernode.service; do rm -f "/usr/lib/systemd/system/$unit"; done
+    for unit in n2n-central-edge.service n2n-central-edge@.service n2n-central-supernode.service n2n-central-native-update.service n2n-central-native-update.path; do rm -f "/usr/lib/systemd/system/$unit"; done
     for file in *.example *.md COPYING OPENSSL-LICENSE.txt BUILD-INFO.txt; do
         rm -f "/usr/share/doc/n2n-central/$file"
     done

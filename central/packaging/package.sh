@@ -31,7 +31,7 @@ mkdir -p "$root"/{usr/local/sbin,usr/lib/systemd/system,usr/share/doc/n2n-centra
 for name in edge supernode ctl keygen; do install -m 755 "$bin/n2n-central-$name" "$root/usr/local/sbin/"; done
 install -d "$root/usr/local/lib/n2n-central/management"
 install -m 644 "$bundle"/management/* "$root/usr/local/lib/n2n-central/management/"
-install -m 644 "$bin"/*.service "$root/usr/lib/systemd/system/"
+install -m 644 "$bin"/*.service "$bin"/*.path "$root/usr/lib/systemd/system/"
 install -m 644 "$bin"/*.example "$bin"/*.md "$bin"/{COPYING,OPENSSL-LICENSE.txt,BUILD-INFO.txt} "$root/usr/share/doc/n2n-central/"
 cat > "$root/DEBIAN/control" <<DEB
 Package: n2n-central
@@ -78,6 +78,7 @@ if [ -d /run/systemd/system ]; then systemctl daemon-reload || echo "Warning: da
 %files
 /usr/local/sbin/n2n-central-*
 /usr/lib/systemd/system/n2n-central-*.service
+/usr/lib/systemd/system/n2n-central-*.path
 /usr/share/doc/n2n-central
 /usr/local/lib/n2n-central/management
 RPM
