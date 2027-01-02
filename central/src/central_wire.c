@@ -20,12 +20,16 @@ static int valid_size(central_msg_type type,size_t n) {
     case CENTRAL_MSG_HOST_INFO:return n==CENTRAL_HOST_SIZE;
     case CENTRAL_MSG_UPDATE_JOB:return n==CENTRAL_UPDATE_JOB_SIZE;
     case CENTRAL_MSG_UPDATE_REPORT:return n==CENTRAL_UPDATE_REPORT_SIZE;
+    case CENTRAL_MSG_UPDATE_REQUEST:return n==UPDATE_REQ_SIZE;
+    case CENTRAL_MSG_UPDATE_CHUNK:return n>UPDATE_CHUNK_HEADER&&n<=UPDATE_CHUNK_HEADER+UPDATE_CHUNK;
     default:return 0;
     }
 }
 static int valid_message(const central_message *m) {
     if(!valid_size(m->type,m->length)||!m->payload) return 0;
     if(m->type==CENTRAL_MSG_HOST_INFO){central_host_info h;memcpy(&h,m->payload,sizeof(h));return central_host_valid(&h);}
+    if(m->type==CENTRAL_MSG_UPDATE_REQUEST)return update_request_valid(m->payload);
+    if(m->type==CENTRAL_MSG_UPDATE_CHUNK)return update_chunk_valid(m->payload,m->length);
     if(m->type==CENTRAL_MSG_UPDATE_JOB){central_update_job j;memcpy(&j,m->payload,sizeof(j));return central_update_job_valid(&j);}
     if(m->type==CENTRAL_MSG_UPDATE_REPORT){central_update_report r;memcpy(&r,m->payload,sizeof(r));return central_update_report_valid(&r);}
     if(m->type==CENTRAL_MSG_REGISTER)

@@ -1,6 +1,6 @@
 [Unit]
 Description=n2n Central native Edge upgrade job activation
-ConditionPathExists=/etc/n2n-central/native-upgrade.conf
+ConditionPathExists=/etc/n2n-central/native-release.pem
 
 [Path]
 PathExists=/var/lib/n2n-central-native/inbox/job

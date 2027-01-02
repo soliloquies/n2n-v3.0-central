@@ -2,7 +2,7 @@
 Description=n2n Central native Edge upgrade and crash recovery
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=/etc/n2n-central/native-upgrade.conf
+ConditionPathExists=/etc/n2n-central/native-release.pem
 
 [Service]
 Type=oneshot

@@ -40,6 +40,20 @@ static int ipv4(const char *s) {
     }
     return !*s;
 }
+/* Limit opt-in routed hints to a canonical subnet wholly within RFC1918. */
+static int private_prefix(const char *v,uint32_t *base,uint32_t *mask) {
+    unsigned octet,bits,min;uint32_t a=0,m;
+    for(unsigned i=0;i<4;i++){
+        if(!number(&v,255,&octet))return 0;
+        a=(a<<8)|octet;
+        if(i<3&&*v++!='.')return 0;
+    }
+    if(*v++!='/'||!scalar(v,1,32,&bits))return 0;
+    min=(a>>24)==10?8:(a>>20)==0xac1?12:(a>>16)==0xc0a8?16:33;
+    if(bits<min)return 0;
+    m=UINT32_MAX<<(32-bits);if(a&~m)return 0;
+    *base=a;*mask=m;return 1;
+}
 static int host_valid(const char *s,size_t n) {
     size_t i,label=0;
     if(!n||n>CENTRAL_HOST_MAX) return 0;
@@ -88,7 +102,7 @@ static const char *const server_fields[]={
     "allow-edge-to-edge","allow-ipv6","single-session","session-timeout",
     "management-transport","log-level","history-days","allow-p2p","p2p-port"
 };
-static const char *const edge_fields[]={"server","key","transport","interface","p2p-bind"};
+static const char *const edge_fields[]={"server","key","transport","interface","p2p-bind","p2p-private-route"};
 
 static int server_field(central_server_config *s,size_t i,const char *v) {
     switch(i) {
@@ -137,6 +151,7 @@ static int edge_field(central_edge_config *e,size_t i,const char *v) {
         return 1;
     case 3:return interface_valid(v)&&copy_printable(e->interface,sizeof(e->interface),v,0);
     case 4:return ipv4(v)&&copy_printable(e->p2p_bind,sizeof(e->p2p_bind),v,0);
+    case 5:return private_prefix(v,&e->p2p_private_base,&e->p2p_private_mask);
     default:return 0;
     }
 }

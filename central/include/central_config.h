@@ -25,6 +25,8 @@ typedef struct {
     central_transport_mode transport;
     char interface[CENTRAL_INTERFACE_MAX+1u];
     char p2p_bind[16];
+    /* IPv4 host-order base/mask; zero mask disables routed private hints. */
+    uint32_t p2p_private_base, p2p_private_mask;
 } central_edge_config;
 
 /* Parse complete candidate; output is unchanged on failure. Error reason

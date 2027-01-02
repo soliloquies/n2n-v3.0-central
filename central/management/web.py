@@ -14,12 +14,15 @@ import stat
 import subprocess
 import sys
 import time
+import tempfile
+import tarfile
 from urllib.parse import urlsplit, parse_qs
 
 from control import Controller, READ, Rejected, Uncertain, private_read
 from verify_upgrade import unique
 from upgrades import UpgradeQueue
 from native_repo import NativeRepository, MAX_PACKAGE
+from native_import import import_bundle, MAX_BUNDLE
 
 MAX_BODY = 32768
 
@@ -164,6 +167,32 @@ def handler(controller, admin, viewer, origin, queue=None, native_repo=None):
                         not hmac.compare_digest(self.headers.get("X-Central-CSRF", ""), csrf)):
                     self.send_json(403, {"error": "origin or CSRF check failed"})
                     return
+                if self.path == "/api/native-bundle":
+                    if not native_repo or self.headers.get_content_type() != "application/octet-stream" or self.headers.get("Transfer-Encoding"):
+                        self.send_json(415, {"error":"native repository or binary upload unavailable"})
+                        return
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                        if not 0 < length <= MAX_BUNDLE:
+                            raise Rejected("invalid bundle size")
+                        with tempfile.TemporaryDirectory(dir=str(controller.state)) as tmp:
+                            archive = Path(tmp)/"bundle.tar.gz"
+                            with archive.open("xb") as out:
+                                remaining = length
+                                while remaining:
+                                    data = self.rfile.read(min(65536, remaining))
+                                    if not data:
+                                        raise Rejected("truncated bundle")
+                                    out.write(data)
+                                    remaining -= len(data)
+                            with controller.lock():
+                                result = import_bundle(native_repo, archive)
+                                controller.audit("native-bundle-import", "repository", "confirmed", "{} releases".format(len(result)))
+                        self.send_json(200, {"imported":result})
+                    except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as exc:
+                        self.failure(exc)
+                    self.close_connection = True
+                    return
                 if self.path == "/api/native-release":
                     if not native_repo or self.headers.get_content_type() != "application/octet-stream" or self.headers.get("Transfer-Encoding"):
                         self.send_json(415, {"error":"native repository or binary upload unavailable"})
@@ -204,8 +233,11 @@ def handler(controller, admin, viewer, origin, queue=None, native_repo=None):
                                  "/api/agent/report": lambda: queue.report(identity, body),
                                  "/api/agent/heartbeat": lambda: queue.heartbeat(identity, body)}[self.path]
                     result = operation()
-                elif queue and body.get("action") == "native-schedule":
-                    raise Rejected("disable legacy agent queue before native scheduling")
+                elif body.get("action") == "native-schedule":
+                    if queue or not native_repo:
+                        raise Rejected("native repository required; disable legacy queue")
+                    native_repo.check_schedule(controller.read("nodes"), body.get("host"), body.get("installation"), body.get("version"))
+                    result = controller.mutate(body)
                 elif queue and body.get("action") in ("upgrade-schedule", "upgrade-batch", "upgrade-cancel", "upgrade-review", "upgrade-interrupt"):
                     operation = {"upgrade-schedule": queue.schedule, "upgrade-batch": queue.schedule_batch, "upgrade-cancel": queue.cancel,
                                  "upgrade-review": queue.review, "upgrade-interrupt": queue.interrupt}[body["action"]]
@@ -239,7 +271,7 @@ def main():
     p.add_argument("--enrollment-server", help="public hostname:port for generated Edge configuration")
     p.add_argument("--upgrade-agents", help="private host agent inventory JSON")
     p.add_argument("--binary-dir", default="/usr/local/sbin")
-    p.add_argument("--native-repository", help="owned immutable signed package repository served by HTTPS proxy")
+    p.add_argument("--native-repository", help="owned local immutable signed package repository (same as Supernode)")
     p.add_argument("--native-release-key", help="trusted release public key for repository validation")
     a = p.parse_args()
     if not ipaddress.IPv4Address(a.bind).is_loopback and not a.origin:
@@ -256,6 +288,14 @@ def main():
     if a.upgrade_agents and (not controller.state or not a.origin or not a.origin.startswith("https://")):
         p.error("agent API requires private state directory and configured HTTPS origin")
     queue = UpgradeQueue(controller, a.upgrade_agents) if a.upgrade_agents else None
+    # Packages initialize these defaults. A custom repository is permitted,
+    # but must be explicitly configured on the Supernode too.
+    if a.state_dir and not a.native_repository and not a.native_release_key:
+        default_repo="/var/lib/n2n-central/native-releases"
+        default_key="/etc/n2n-central/native-release.pem"
+        if Path(default_repo).is_dir() and Path(default_key).is_file():
+            a.native_repository=default_repo
+            a.native_release_key=default_key
     if bool(a.native_repository) != bool(a.native_release_key) or (a.native_repository and not controller.state):
         p.error("native repository requires repository directory, trusted public key and private state")
     native_repo = NativeRepository(a.native_repository, a.native_release_key) if a.native_repository else None

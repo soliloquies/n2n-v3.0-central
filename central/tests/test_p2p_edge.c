@@ -60,8 +60,38 @@ static int multi_test(void) {
     close(fds[0]);close(fds[1]);close(a.p2p.fd);close(b.p2p.fd);
     puts("P2P multi-candidate UDP: unreachable first path, direct data, renewal, fallback PASS");return 0;
 }
+static void test_chunk(uint8_t *v,const char *job,unsigned idx,uint32_t off,uint32_t total,uint8_t value){
+    memset(v,0,UPDATE_CHUNK_HEADER+UPDATE_CHUNK);memcpy(v,job,33);v[33]=(uint8_t)idx;
+    update_put32(v+34,off);update_put32(v+38,total);
+    memset(v+UPDATE_CHUNK_HEADER,value,UPDATE_CHUNK);
+}
+static int tunnel_test(void){
+    char tmp[]="/tmp/n2n-tunnel-window.XXXXXX";
+    up_transfer t={0};t.fd=mkstemp(tmp);CHECK(t.fd>=0);t.lock=dup(t.fd);CHECK(t.lock>=0);
+    strcpy(t.progress.job.id,"1234567890abcdef1234567890abcdef");
+    uint8_t packet[UPDATE_CHUNK_HEADER+UPDATE_CHUNK],wire[CENTRAL_WIRE_MAX];
+    central_message m;
+    uint32_t total=2*UPDATE_CHUNK+17;
+    t.requested[0]=1;test_chunk(packet,t.progress.job.id,0,0,total,0x41);
+    size_t n=central_wire_encode(CENTRAL_MSG_UPDATE_CHUNK,packet,sizeof(packet),wire,sizeof(wire));
+    CHECK(n&&central_wire_datagram(wire,n,&m)&&up_transfer_chunk(&t,m.payload,m.length));
+    CHECK(!up_transfer_write_window(&t)); /* Partial window never commits. */
+    t.requested[1]=t.requested[2]=1;
+    test_chunk(packet,t.progress.job.id,0,2*UPDATE_CHUNK,total,0x43);
+    CHECK(up_transfer_chunk(&t,packet,UPDATE_CHUNK_HEADER+17));
+    CHECK(!up_transfer_chunk(&t,packet,UPDATE_CHUNK_HEADER+17)); /* duplicate */
+    CHECK(!up_transfer_write_window(&t)); /* middle datagram lost */
+    test_chunk(packet,t.progress.job.id,0,UPDATE_CHUNK,total,0x42);
+    CHECK(up_transfer_chunk(&t,packet,sizeof(packet))&&up_transfer_write_window(&t)==1);
+    CHECK(t.progress.offset==total);
+    uint8_t result[2*UPDATE_CHUNK+17];CHECK(pread(t.fd,result,sizeof(result),0)==sizeof(result));
+    for(unsigned i=0;i<sizeof(result);i++)CHECK(result[i]==(i<UPDATE_CHUNK?0x41:i<2*UPDATE_CHUNK?0x42:0x43));
+    up_transfer_close(&t);CHECK(!unlink(tmp));
+    puts("Tunnel staging: out-of-order/lost chunks, duplicate rejection and complete-window fsync PASS");
+    return 0;
+}
 int main(void) {
-    CHECK(!multi_test());
+    CHECK(!multi_test());CHECK(!tunnel_test());
     edge_state a,b;central_tx_queue qa={0},qb={0};int fds[2];uint8_t frame[34]={0},out[34];
     CHECK(init(&a,1)&&init(&b,2)&&pipe(fds)==0);b.tap=fds[1];
     uint64_t exp=(uint64_t)time(NULL)+P2P_LEASE;
@@ -85,13 +115,16 @@ int main(void) {
     /* Valid delayed PONG for the prior probe (not the latest) restores
      * readiness, while a stale/unknown echo must not do so. */
     edge_pair *ap=&a.p2p.pairs[0], *bp=&b.p2p.pairs[0];
-    uint8_t echo[8];ap->last_pong=0;
+    uint8_t echo[8];
+    /* Drain queued probes before injecting deliberately delayed responses. */
+    struct pollfd apoll={a.p2p.fd,POLLIN,0};while(poll(&apoll,1,0)>0)p2p_edge_receive(&a);
+    ap->last_pong=0;
     ap->previous_ping_seq=100;ap->previous_ping_at=now_sec();
     ap->ping_seq=101;ap->last_ping=now_sec();
     p2p_put64(echo,99);CHECK(p2p_send(&b.p2p,bp,P2P_PONG,echo,8));
-    p2p_edge_receive(&a);CHECK(!p2p_ready(ap));
+    CHECK(poll(&apoll,1,500)>0);p2p_edge_receive(&a);CHECK(!p2p_ready(ap));
     p2p_put64(echo,100);CHECK(p2p_send(&b.p2p,bp,P2P_PONG,echo,8));
-    p2p_edge_receive(&a);CHECK(p2p_ready(ap));
+    CHECK(poll(&apoll,1,500)>0);p2p_edge_receive(&a);CHECK(p2p_ready(ap));
     /* Invalid socket causes a local send failure; the caller can relay
      * and the path cannot continue claiming readiness. */
     int saved_fd=a.p2p.fd;a.p2p.fd=-1;

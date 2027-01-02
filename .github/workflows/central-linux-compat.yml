@@ -1,13 +1,13 @@
 name: Central Linux AMD64 delivery
 on:
   push:
-    branches: [central-release-dev7]
+    branches: [central-release-dev8]
     paths-ignore: ['DEVELOPMENT_STATUS.md', 'CHANGELOG.md']
   pull_request:
     branches: [main]
   workflow_dispatch:
 env:
-  CENTRAL_DEV_NUMBER: "7"
+  CENTRAL_DEV_NUMBER: "8"
 permissions:
   contents: read
 concurrency:
@@ -35,7 +35,7 @@ jobs:
       - name: Compile once and audit ELF ABI
         run: |
           docker build -f central/build/linux-amd64-compat.Dockerfile -t central-compat-builder .
-          docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/input:/input:ro" -v "$PWD/crypto-cache:/cache" -v "$PWD/compat-output:/out" -e "GIT_SHA=$GITHUB_SHA" central-compat-builder bash /src/central/build/linux-amd64-compat.sh
+          docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/input:/input:ro" -v "$PWD/crypto-cache:/cache" -v "$PWD/compat-output:/out" -e "GIT_SHA=$GITHUB_SHA" -e CENTRAL_BUILD_UPGRADE_FIXTURES=1 central-compat-builder bash /src/central/build/linux-amd64-compat.sh
           sudo chown -R "$(id -u):$(id -g)" crypto-cache compat-output
       - name: Download and verify dev.2.2 upgrade baseline
         run: |
@@ -50,11 +50,27 @@ jobs:
           path: previous-packages/
           if-no-files-found: error
       - name: Assemble RPM, DEB, tar from identical binaries
+        env:
+          N2N_RELEASE_PUBLIC_KEY: ${{ vars.N2N_RELEASE_PUBLIC_KEY }}
+          N2N_RELEASE_KEY_SHA256: ${{ vars.N2N_RELEASE_KEY_SHA256 }}
         run: |
           sudo apt-get update
           sudo apt-get install -y rpm
           bash central/packaging/package.sh compat-output/bin delivery-packages
-          tar -czf compatibility-build.tar.gz -C compat-output .
+          tar -czf compatibility-build.tar.gz -C compat-output bin test-bin
+      - name: Assemble isolated RPM fixtures (never release)
+        run: |
+          for n in 9 10; do
+            CENTRAL_DEV_NUMBER="$n" bash central/packaging/package.sh "compat-output/fixture$n" "fixture-packages/$n"
+          done
+          mkdir native-upgrade-fixtures
+          cp fixture-packages/*/*.rpm native-upgrade-fixtures/
+          (cd native-upgrade-fixtures && sha256sum *.rpm > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-upgrade-fixtures-not-for-release
+          path: native-upgrade-fixtures/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: compatibility-build-internal
@@ -102,7 +118,7 @@ jobs:
     # to a booted 3.10 kernel VM, not a skipped or weakened check.
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -116,6 +132,10 @@ jobs:
         with:
           name: packages-candidate-unverified
           path: delivery-packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-upgrade-fixtures-not-for-release
+          path: native-upgrade-fixtures
       - uses: actions/cache/restore@v4
         id: vm-cache
         with:
@@ -140,7 +160,7 @@ jobs:
           sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils
           if [ -e /dev/kvm ]; then sudo chown "$(id -u):$(id -g)" /dev/kvm; fi
           (cd previous-packages && sha256sum -c SHA256SUMS)
-          bash central/tests/test_centos7_vm.sh vm-cache/centos7.qcow2 delivery-packages compat-output/bin previous-packages
+          bash central/tests/test_centos7_vm.sh vm-cache/centos7.qcow2 delivery-packages compat-output/bin previous-packages native-upgrade-fixtures
   native:
     needs: build
     runs-on: ubuntu-24.04
@@ -169,6 +189,7 @@ jobs:
           dpkg-deb -x previous-packages/*.deb previous-edge
           sudo sh central/tests/test_linux_netns.sh compat-output/bin "$PWD/previous-edge/usr/local/sbin/n2n-central-edge"
           sudo sh central/tests/test_p2p_netns.sh compat-output/bin
+          sudo sh central/tests/test_p2p_netns.sh compat-output/bin routed
           sudo sh central/tests/test_systemd.sh delivery-packages/*.deb previous-packages/*.deb
   sanitizers:
     runs-on: ubuntu-24.04
@@ -222,3 +243,38 @@ jobs:
           npx playwright install --with-deps chromium
           node central/tests/test_host_inventory.cjs
           node central/tests/test_dashboard.cjs
+
+  signed-candidate:
+    # No private release key is available to builds, tests or pull requests.
+    # This job is deliberately build/sign only until the remaining migration
+    # and central mirror acceptance gates are implemented and reviewed.
+    if: github.ref == 'refs/heads/central-release-dev8' && github.event_name != 'pull_request'
+    needs: [build, userland, centos7-vm, native, sanitizers, upstream-smoke, management]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-candidate-unverified
+          path: delivery-packages
+      - name: Download exact historical rollback assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir rollback
+          gh release download v3.0-central.3-dev.7 -R "$GITHUB_REPOSITORY" -D rollback -p '*.deb' -p '*.rpm'
+          (cd rollback && printf '%s\n'             '84ef5bade3f0610062395e94f9216da880c06333e3dcc9c8e9a2beffcea6feb2  n2n-central_3.0.3-dev.7_amd64.deb'             '8abd78790bacd09d569fec0019966c6165af2840f29641de10e589e7796e1161  n2n-central-3.0.3-0.dev.7.x86_64.rpm' | sha256sum -c -)
+      - name: Sign native manifests with protected release identity
+        env:
+          N2N_RELEASE_SIGNING_KEY: ${{ secrets.N2N_RELEASE_SIGNING_KEY }}
+          N2N_RELEASE_PUBLIC_KEY: ${{ vars.N2N_RELEASE_PUBLIC_KEY }}
+          N2N_RELEASE_KEY_SHA256: ${{ vars.N2N_RELEASE_KEY_SHA256 }}
+        run: bash central/build/sign-native-candidate.sh delivery-packages rollback
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-candidate-not-published
+          path: delivery-packages/
+          if-no-files-found: error

@@ -72,3 +72,21 @@ printf 'Git Commit: %s\nBuild Date: %s\nTarget: x86_64 glibc >=2.17\nOpenSSL: %s
   "$GIT_SHA" "$date_utc" "$version" "$digest" > "$out/bin/BUILD-INFO.txt"
 cd "$out/bin"
 sha256sum n2n-central-* *.example COPYING OPENSSL-LICENSE.txt *.md BUILD-INFO.txt > SHA256SUMS
+
+# Separate never-published versions for the actual systemd upgrade/rollback
+# gate. Same toolchain and static crypto; v10 deliberately fails service
+# startup via its unit, not via a production code path.
+if [[ "${CENTRAL_BUILD_UPGRADE_FIXTURES:-0}" == 1 ]]; then
+    for number in 9 10; do
+        dst="$out/fixture$number";mkdir -p "$dst";cp -a "$out/bin/." "$dst/"
+        for name in edge supernode ctl keygen; do
+            if [[ "$name" == keygen ]]; then file=central_keygen; else file=linux_$name; fi
+            gcc "${flags[@]}" "${metadata[@]}" -DCENTRAL_VERSION_DEV="$number" "${common[@]}" "$src/central/src/$file.c" "${libs[@]}" -o "$dst/n2n-central-$name"
+        done
+        if [[ "$number" == 10 ]]; then
+            sed -i 's|^ExecStart=.*|ExecStart=/bin/false|' "$dst/n2n-central-edge.service" "$dst/n2n-central-edge@.service"
+        fi
+        printf '\nTEST ONLY: not a release artifact\n' >> "$dst/BUILD-INFO.txt"
+        (cd "$dst" && sha256sum n2n-central-* *.example COPYING OPENSSL-LICENSE.txt *.md BUILD-INFO.txt > SHA256SUMS)
+    done
+fi

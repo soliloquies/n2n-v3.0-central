@@ -12,7 +12,41 @@ typedef struct {char id[33],state[24],version[32];} central_update_report;
 #define CENTRAL_UPDATE_REPORT_SIZE 89u
 #define update_cap ((const uint8_t *)"N2UPGD01")
 #define update_ack ((const uint8_t *)"N2UPAK01")
+#define update_tunnel_cap ((const uint8_t *)"N2UPGD02")
+#define update_tunnel_ack ((const uint8_t *)"N2UPAK02")
+#define UPDATE_FILE_COUNT 6u
+#define UPDATE_CHUNK 1024u
+#define UPDATE_REQ_SIZE 38u
+#define UPDATE_CHUNK_HEADER 42u
+#define UPDATE_MAX_FILE (64u*1024u*1024u)
+#define UPDATE_TUNNEL_EXPIRY 3600u
+#define UPDATE_DIAG_PREFIX "N2UPDIA"
+static inline const char *update_reason(unsigned code){
+    const char *r[]={"configured","unsupported-platform-or-install","invalid-host-identity","colocated-supernode","unsafe-local-permissions","missing-or-invalid-release-key","missing-or-invalid-repository-policy","missing-curl","activation-not-enabled"};
+    return code<sizeof(r)/sizeof(r[0])?r[code]:"not-negotiated";
+}
 static inline int update_id(const char *id){return host_field(id,33,1)&&id[0];}
+/* Big-endian offsets; no remote filename, URL, or command. */
+static inline uint32_t update_u32(const uint8_t *v){
+    return ((uint32_t)v[0]<<24)|((uint32_t)v[1]<<16)|((uint32_t)v[2]<<8)|v[3];
+}
+static inline void update_put32(uint8_t *v,uint32_t n){
+    v[0]=(uint8_t)(n>>24);v[1]=(uint8_t)(n>>16);v[2]=(uint8_t)(n>>8);v[3]=(uint8_t)n;
+}
+static inline uint32_t update_file_limit(unsigned i){
+    return i>=UPDATE_FILE_COUNT?0:i%3==0?UPDATE_MAX_FILE:i%3==1?511:8191;
+}
+static inline int update_request_valid(const uint8_t *v){
+    uint32_t off=update_u32(v+34);
+    return update_id((const char*)v)&&v[33]<UPDATE_FILE_COUNT&&!(off%UPDATE_CHUNK)&&off<update_file_limit(v[33]);
+}
+static inline int update_chunk_valid(const uint8_t *v,size_t n){
+    if(n<=UPDATE_CHUNK_HEADER||n>UPDATE_CHUNK_HEADER+UPDATE_CHUNK||!update_request_valid(v))return 0;
+    uint32_t off=update_u32(v+34),total=update_u32(v+38);
+    if(!total||total>update_file_limit(v[33])||off>=total)return 0;
+    uint32_t remain=total-off;
+    return n-UPDATE_CHUNK_HEADER==(remain<UPDATE_CHUNK?remain:UPDATE_CHUNK);
+}
 static inline int update_version(const char *v){
     const char *prefix="v3.0-central.3-dev.";
     if(!host_field(v,32,0)||strncmp(v,prefix,strlen(prefix)))return 0;

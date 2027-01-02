@@ -4,6 +4,8 @@
 set -eu
 [ "$(id -u)" = 0 ] && [ -c /dev/net/tun ]
 bin=$(realpath "$1")
+mode=${2:-lan}
+case "$mode" in lan|routed) ;; *) exit 2;; esac
 umask 077
 d=$(mktemp -d); a="p2pa-$$"; b="p2pb-$$"; br="p2br$$"; va="p2va$$"; vb="p2vb$$"
 sp=; ap=; bp=
@@ -27,8 +29,15 @@ ip -n "$a" addr add 192.0.2.2/24 dev uplink
 ip -n "$b" addr add 192.0.2.3/24 dev uplink
 # Private secondary subnet is not the rendezvous source; force the
 # candidate engine to use actual advertised LAN addresses.
-ip -n "$a" addr add 10.88.0.2/24 dev uplink
-ip -n "$b" addr add 10.88.0.3/24 dev uplink
+if [ "$mode" = routed ]; then
+    ip -n "$a" addr add 10.88.0.2/32 dev uplink
+    ip -n "$b" addr add 10.88.0.3/32 dev uplink
+    ip -n "$a" route add 10.88.0.3/32 dev uplink src 10.88.0.2
+    ip -n "$b" route add 10.88.0.2/32 dev uplink src 10.88.0.3
+else
+    ip -n "$a" addr add 10.88.0.2/24 dev uplink
+    ip -n "$b" addr add 10.88.0.3/24 dev uplink
+fi
 for ns in "$a" "$b"; do ip -n "$ns" link set uplink up; ip -n "$ns" link set lo up; done
 "$bin/n2n-central-keygen" --init-server "$d/server.key"
 port=$((20000 + $$ % 20000)); rendezvous=$((port+20000))
@@ -36,6 +45,7 @@ for e in one two; do
     "$bin/n2n-central-keygen" --edge "$d/server.key" "$d/$e.grant" "$d/$e.key"
     mode=tcp; [ "$e" != two ] || mode=udp
     { printf 'server=192.0.2.1:%s\ntransport=%s\nkey=' "$port" "$mode"; cat "$d/$e.key"; printf '\n'; } > "$d/$e.conf"
+    if [ "$mode" = routed ]; then printf 'p2p-private-route=10.88.0.0/24\n' >> "$d/$e.conf"; fi
 done
 {
     printf '[community:VPN]\nsubnet=10.77.11.0/24\nallow-p2p=true\n'
@@ -71,7 +81,7 @@ for i in $(seq 1 30); do
     sleep 1
 done
 ctl paths --community VPN | grep DIRECT_READY
-ctl paths --json | grep LAN_DIRECT
+if [ "$mode" = routed ]; then ctl paths --json | grep PRIVATE_ROUTED_DIRECT; else ctl paths --json | grep LAN_DIRECT; fi
 # No relay DATA packets for an established direct ICMP exchange.
 before=$(rx); ping_a 3; after=$(rx)
 test "$after" -eq "$before"

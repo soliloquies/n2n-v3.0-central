@@ -73,6 +73,41 @@ class NativeRepository:
                     rows.append({"version":v,"platform":plat,"size":sz,"sha256":digest})
         return rows
 
+    def verified_package(self, version, platform):
+        """Revalidate stored bytes immediately before scheduling; no trust in size alone."""
+        if not isinstance(version, str) or not VERSION.fullmatch(version) or platform not in PLATFORMS:
+            raise Rejected("unsupported release version or platform")
+        d = secure_dir(secure_dir(self.root/platform)/version)
+        manifest, sig = (d/"package.manifest").read_bytes(), (d/"package.sig").read_bytes()
+        v, plat, size, digest = verify_manifest(manifest, sig, self.key)
+        if v != version or plat != platform:
+            raise Rejected("release metadata mismatch")
+        pkg = d/"package.pkg"
+        st = pkg.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022 or st.st_size != size:
+            raise Rejected("invalid stored package")
+        h = hashlib.sha256()
+        with pkg.open("rb") as f:
+            for block in iter(lambda: f.read(65536), b""):
+                h.update(block)
+        if h.hexdigest() != digest:
+            raise Rejected("stored package digest mismatch")
+        return True
+
+    def check_schedule(self, nodes, host, installation, target):
+        rows = [n for n in nodes if n.get("host_id") == host]
+        if not rows or any(n.get("installation_id") != installation or n.get("state") != "online" or n.get("native_upgrade") is not True for n in rows):
+            raise Rejected("host unavailable or ambiguous")
+        versions = {n.get("version") for n in rows}
+        platforms = {"{}-{}-amd64-{}".format(n.get("distribution"), n.get("distribution_version"), n.get("install_kind")) for n in rows}
+        if len(versions) != 1 or len(platforms) != 1 or any(n.get("platform") != "linux-amd64" for n in rows):
+            raise Rejected("host version or platform conflict")
+        current, platform = versions.pop(), platforms.pop()
+        if not isinstance(current, str) or not VERSION.fullmatch(current) or not isinstance(target, str) or not VERSION.fullmatch(target) or int(target.rsplit(".",1)[1]) <= int(current.rsplit(".",1)[1]):
+            raise Rejected("upgrade target must be newer")
+        self.verified_package(current, platform)
+        self.verified_package(target, platform)
+
     def import_stream(self, stream, length, manifest64, signature64):
         if not 0 < length <= MAX_PACKAGE:
             raise Rejected("invalid package size")

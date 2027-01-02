@@ -129,3 +129,19 @@ RTT/loss ranking and throughput/long-duration field validation are not yet
 implemented. The receiver cannot prove a claimed private site membership
 from matching prefixes; only the actual authenticated connectivity check is
 authoritative. P2P remains opt-in and limited to trusted authorized nodes.
+
+## dev.8 candidate — routed private underlay
+
+An Edge may explicitly set `p2p-private-route=10.0.0.0/8` (or a
+narrower canonical RFC1918 prefix). This opt-in applies to the receiving
+Edge's authenticated host hints only; on-link LAN behavior is unchanged.
+Set the appropriate trusted prefix on **both** peers if both require routed
+hints. The Linux route lookup must select an eligible non-overlay interface,
+and the pair must prove its endpoint with the existing authenticated probes
+before data use. The new path status is `PRIVATE_ROUTED_DIRECT`; preference
+is on-link LAN, routed private, then observed WAN. Relay remains fallback.
+Mixed older Supernodes can still negotiate v3 but may report the new path as
+UNKNOWN. This does not authorize routed overlay subnet data or bypass ACLs.
+The namespace test adds non-overlapping /32 routes and checks actual direct
+ICMP, fallback and recovery. Real multi-router, NAT and long-term field
+acceptance remain pending.

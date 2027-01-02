@@ -36,3 +36,35 @@ for dir in /var/lib/n2n-central-native /var/lib/n2n-central-native/inbox /var/li
 done
 if [ -d /run/systemd/system ]; then systemctl daemon-reload || echo "Warning: daemon-reload failed; retry on running systemd" >&2; fi
 
+
+# Central repository remains local to the service account; no HTTP endpoint
+# or GitHub credential is required on the Edge.
+if [ ! -e /var/lib/n2n-central/native-releases ] && [ ! -L /var/lib/n2n-central/native-releases ] &&
+   [ -d /var/lib/n2n-central ] && [ ! -L /var/lib/n2n-central ] &&
+   [ "$(stat -c %U /var/lib/n2n-central)" = n2n-central ]; then
+    runuser -u n2n-central -- mkdir -m 0700 /var/lib/n2n-central/native-releases || echo "Native repository initialization failed" >&2
+fi
+# Bootstrap the maintainer's pinned public key only; preserve local overrides.
+trust=/usr/share/doc/n2n-central
+conf=/etc/n2n-central
+if [ "${N2N_SKIP_NATIVE_BOOTSTRAP:-0}" != 1 ] && [ -f "$trust/native-release.pem" ] &&
+   [ -d "$conf" ] && [ ! -L "$conf" ] && [ "$(stat -c %u "$conf")" = 0 ] &&
+   [ -z "$(find "$conf" -maxdepth 0 -perm /022 -print)" ]; then
+    if [ ! -e "$conf/native-release.pem" ] && [ ! -L "$conf/native-release.pem" ]; then
+        install -m 0644 "$trust/native-release.pem" "$conf/native-release.pem" ||
+        echo 'Native upgrade trust initialization failed; forwarding unaffected.' >&2
+    fi
+    # Only auto-enable official defaults on a standalone host. A configured
+    # custom key remains operator-managed. No resident Agent is installed.
+    if [ -d /run/systemd/system ] && [ ! -e /var/lib/n2n-central-native/journal ] &&
+       [ ! -e "$conf/supernode.conf" ] && [ ! -L "$conf/supernode.conf" ] &&
+       [ ! -L "$conf/native-release.pem" ] &&
+       cmp -s "$conf/native-release.pem" "$trust/native-release.pem" &&
+       ! systemctl is-active --quiet n2n-central-supernode.service &&
+       ! systemctl is-enabled --quiet n2n-central-supernode.service; then
+        systemctl enable n2n-central-native-update.service &&
+        systemctl enable n2n-central-native-update.path &&
+        systemctl start n2n-central-native-update.path ||
+        echo 'Native upgrade activation failed; forwarding is unaffected.' >&2
+    fi
+fi

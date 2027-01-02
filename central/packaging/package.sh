@@ -23,6 +23,16 @@ cp "$here"/{setup,stop,install}.sh "$bundle/"
 mkdir -p "$bundle/management"
 cp "$here/../management/"{*.py,dashboard.html,icon.svg,README.md,*.example} "$bundle/management/"
 (cd "$bundle" && sha256sum management/* >> SHA256SUMS)
+# Public trust defaults are supplied by the repository maintainer, never by
+# the signing private key. Unconfigured builds remain lab-only and cannot
+# activate native upgrades or enter the signed release job.
+if [[ -n "${N2N_RELEASE_PUBLIC_KEY:-}" || -n "${N2N_RELEASE_KEY_SHA256:-}" ]]; then
+    [[ -n "${N2N_RELEASE_PUBLIC_KEY:-}" && "${N2N_RELEASE_KEY_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]
+    printf '%s\n' "$N2N_RELEASE_PUBLIC_KEY" > "$bundle/native-release.pem"
+    openssl pkey -pubin -in "$bundle/native-release.pem" -pubout -outform DER > "$work/trust.der"
+    echo "$N2N_RELEASE_KEY_SHA256  $work/trust.der" | sha256sum -c -
+    (cd "$bundle" && sha256sum native-release.pem >> SHA256SUMS)
+fi
 chmod 755 "$bundle"/*.sh
 (cd "$bundle" && sha256sum -c SHA256SUMS && sha256sum setup.sh stop.sh install.sh >> SHA256SUMS)
 tar -C "$work" -czf "$out/n2n-central-3.0.3-dev.$run-linux-amd64.tar.gz" n2n-central
@@ -41,6 +51,9 @@ Maintainer: n2n-central project
 Depends: libc6 (>= 2.17), systemd, passwd
 Description: n2n Central isolated Linux development test package
 DEB
+if [[ -f "$bundle/native-release.pem" ]]; then
+    install -m 644 "$bundle/native-release.pem" "$root/usr/share/doc/n2n-central/"
+fi
 cp "$here/setup.sh" "$root/DEBIAN/postinst"
 { echo '#!/bin/sh'; echo 'set -eu'; echo 'if [ "$1" = remove ]; then'; tail -n +3 "$here/stop.sh"; echo 'fi'; } > "$root/DEBIAN/prerm"
 cat > "$root/DEBIAN/postrm" <<'POST'

@@ -7,6 +7,7 @@ image=$(realpath "$1")
 packages=$(realpath "$2")
 bin=$(realpath "$3")
 previous=$(realpath "$4")
+fixtures=$(realpath "$5")
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 cleanup() {
@@ -41,11 +42,12 @@ done
 "${guest[@]}" 'sudo -n true'
 # Send verified packages and scripts over a loopback-only SSH connection.
 # Old OpenSSH lacks SFTP compatibility with modern scp defaults; use tar/stdin.
-mkdir -p "$work/payload/"{packages,bin,tests,previous}
+mkdir -p "$work/payload/"{packages,bin,tests,previous,fixtures}
+cp "$fixtures"/*.rpm "$work/payload/fixtures/"
 cp "$previous"/*.rpm "$work/payload/previous/"
 cp "$packages"/*.rpm "$packages"/*.deb "$packages"/*.tar.gz "$packages"/SHA256SUMS "$work/payload/packages/"
 cp "$bin"/n2n-central-* "$work/payload/bin/"
-cp "$here"/{test_package_lifecycle,test_systemd}.sh "$work/payload/tests/"
+cp "$here"/{test_package_lifecycle,test_systemd,test_native_tunnel_vm}.sh "$work/payload/tests/"
 tar -C "$work/payload" -czf - . | "${guest[@]}" 'mkdir -p /tmp/central-payload && tar -xzf - -C /tmp/central-payload'
 "${guest[@]}" 'sudo -n bash -se' <<'GUEST'
 set -euo pipefail
@@ -73,3 +75,5 @@ for i in $(seq 1 90); do
 done
 "${guest[@]}" 'old=$(sudo -n cat /var/tmp/central-boot-id) && new=$(cat /proc/sys/kernel/random/boot_id) && test -n "$old" && test -n "$new" && test "$old" != "$new" && sudo -n systemctl is-active n2n-central-supernode && sudo -n systemctl is-active n2n-central-edge@management && sudo -n systemctl is-active n2n-central-edge@business && sudo -n /usr/local/sbin/n2n-central-ctl status | grep "online=2" && sudo -n /sbin/ip -4 addr show dev n2nc0 | grep 10.77.12.11/24 && sudo -n /sbin/ip -4 addr show dev n2nc1 | grep 10.77.13.11/24'
 echo 'CentOS 7 VM: kernel 3.10, actual reboot, dev.1 upgrade, multi-instance systemd services PASS'
+
+"${guest[@]}" 'sudo -n env CENTRAL_DISPOSABLE_VM=1 bash /tmp/central-payload/tests/test_native_tunnel_vm.sh /tmp/central-payload/packages/*.rpm /tmp/central-payload/fixtures/*dev.9*.rpm /tmp/central-payload/fixtures/*dev.10*.rpm /tmp/central-payload/bin'

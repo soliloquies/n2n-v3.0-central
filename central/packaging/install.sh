@@ -13,7 +13,7 @@ fi
 case "${1:-}" in
  install|upgrade)
     sha256sum -c SHA256SUMS
-    sh setup.sh
+    N2N_SKIP_NATIVE_BOOTSTRAP=1 sh setup.sh
     if [ -d /run/systemd/system ]; then
         units=$(systemctl list-units --all --type=service --no-legend --no-pager)
         instances=$(printf '%s\n' "$units" | awk '
@@ -40,18 +40,20 @@ case "${1:-}" in
     for file in *.example *.md COPYING OPENSSL-LICENSE.txt BUILD-INFO.txt; do
         install -m 0644 "$file" "/usr/share/doc/n2n-central/$file"
     done
+    if [ -f native-release.pem ]; then install -m 0644 native-release.pem /usr/share/doc/n2n-central/; fi
     if [ -d management ]; then
         install -d -m 0755 /usr/local/lib/n2n-central/management
         for file in management/*; do
             install -m 0644 "$file" "/usr/local/lib/n2n-central/management/${file##*/}"
         done
     fi
-    if [ -d /run/systemd/system ]; then systemctl daemon-reload || echo "Warning: daemon-reload failed; retry on running systemd" >&2; fi
+    sh setup.sh
     ;;
  uninstall)
     sh stop.sh
     for name in edge supernode ctl keygen; do rm -f "/usr/local/sbin/n2n-central-$name"; done
     for unit in n2n-central-edge.service n2n-central-edge@.service n2n-central-supernode.service n2n-central-native-update.service n2n-central-native-update.path; do rm -f "/usr/lib/systemd/system/$unit"; done
+    rm -f /usr/share/doc/n2n-central/native-release.pem
     for file in *.example *.md COPYING OPENSSL-LICENSE.txt BUILD-INFO.txt; do
         rm -f "/usr/share/doc/n2n-central/$file"
     done

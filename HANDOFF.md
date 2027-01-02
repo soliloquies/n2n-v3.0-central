@@ -192,3 +192,28 @@ have been implemented. Native capability is opt-in. Central task state is
 in-memory; actual privileged upgrade and recovery need field acceptance.
 Run the build-only dev.7 workflow and review all test results before promotion.
 See [native upgrade documentation](docs/native-upgrade.md).
+
+## 2027-01-02 — dev.8 frozen scope and implementation checkpoint
+
+Maintainer authorized development and pre-release following successful
+automated acceptance, with deployed-host acceptance explicitly pending.
+The amended design supersedes HTTPS mirror: distribute signed target and
+rollback packages via the existing authenticated Edge tunnel, stage and verify
+both locally, install while Edge services run, verify installation before
+restart, locally roll back on failure. No new resident agent or Edge external
+download access. First dev.8 migration may need manual install from dev.7.
+Older peers retain legacy behavior. Keep independent access and avoid
+co-located Supernode upgrades.
+
+Other frozen work: opt-in private routed P2P candidates (RFC1918 prefixes),
+durable native task registry, signed immutable repository import and WebUI
+task diagnostics. See [native upgrade](docs/native-upgrade.md) and
+[P2P](docs/central-p2p.md).
+
+Official signing requires protected GitHub Actions environment secret
+N2N_RELEASE_SIGNING_KEY and pinned public repository variables
+N2N_RELEASE_PUBLIC_KEY, N2N_RELEASE_KEY_SHA256. No HTTPS URL is needed.
+CI builds candidates, runs automated gates and signs only after success.
+No test key substitutes for official trust. Release and real deployed-host
+acceptance must be separately verified; this checkpoint is not a
+published or field-accepted build.

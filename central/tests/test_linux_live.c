@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "../src/linux_runtime.h"
 #include "central_host.h"
+#include "central_update.h"
 #include <assert.h>
 #undef NDEBUG
 #define CHECK(x) do {if(!(x)){fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#x);exit(1);}}while(0)
@@ -120,6 +121,31 @@ int main(int argc,char **argv) {
     control(argv[5],"list-json","abcdef1234567890abcdef1234567890");
     control(argv[5],"list-json","\"distribution_version\":\"12\"");
     control(argv[5],"health-json","HEALTHY");
+    /* Actual TLS and DTLS file frames over existing registered channels.
+     * No file from this test is executable or accepted by the worker. */
+    const uint8_t version[8]={'N','2','V',3,0,3,8,1};
+    for(unsigned i=0;i<2;i++){
+        peer *p=i?&b:&a;
+        send_frame(p,CENTRAL_MSG_PING,version,8);
+        CHECK(read_frame(p,buf,&m)&&m.type==CENTRAL_MSG_PONG&&!memcmp(m.payload,version,8));
+        send_frame(p,CENTRAL_MSG_PING,update_tunnel_cap,8);
+        CHECK(read_frame(p,buf,&m)&&m.type==CENTRAL_MSG_PONG&&!memcmp(m.payload,update_tunnel_ack,8));
+    }
+    control(argv[5],"native-upgrade 1234567890abcdef1234567890abcdef abcdef1234567890abcdef1234567890 v3.0-central.3-dev.9","OK job=");
+    CHECK(read_frame(&a,buf,&m)&&m.type==CENTRAL_MSG_UPDATE_JOB);
+    central_update_job job;memcpy(&job,m.payload,sizeof(job));
+    uint8_t req[UPDATE_REQ_SIZE]={0};memcpy(req,job.id,33);
+    send_frame(&a,CENTRAL_MSG_UPDATE_REQUEST,req,sizeof(req));
+    CHECK(read_frame(&a,buf,&m)&&m.type==CENTRAL_MSG_UPDATE_CHUNK&&!memcmp(m.payload+UPDATE_CHUNK_HEADER,"tunnel-fixture-v8",17));
+    req[33]=3;
+    send_frame(&b,CENTRAL_MSG_UPDATE_REQUEST,req,sizeof(req));
+    CHECK(read_frame(&b,buf,&m)&&m.type==CENTRAL_MSG_UPDATE_CHUNK&&!memcmp(m.payload+UPDATE_CHUNK_HEADER,"tunnel-fixture-v9",17));
+    send_frame(&c,CENTRAL_MSG_UPDATE_REQUEST,req,sizeof(req));no_data(&c);
+    central_update_report report={0};strcpy(report.id,job.id);strcpy(report.state,"failed");strcpy(report.version,job.from);
+    send_frame(&a,CENTRAL_MSG_UPDATE_REPORT,(uint8_t*)&report,sizeof(report));
+    send_frame(&a,CENTRAL_MSG_PING,challenge,8);
+    CHECK(read_frame(&a,buf,&m)&&m.type==CENTRAL_MSG_PONG);
+    control(argv[5],"native-upgrades-json","failed");
     /* Spoof both IPv4 and MAC; cross-community. */
     memcpy(packet+12,b.a.ip,4);memcpy(packet+16,c.a.ip,4);
     send_frame(&a,CENTRAL_MSG_DATA,packet,20);no_data(&c);

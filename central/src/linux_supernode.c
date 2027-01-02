@@ -27,7 +27,7 @@ typedef struct {
     struct sockaddr_in p2p_endpoint;
     p2p_candidate candidates[P2P_CANDIDATES];
     unsigned platform;
-    int host_capable,update_capable;central_host_info host;central_update_report update_report;uint64_t update_seen;
+    int host_capable,update_capable,update_tunnel;unsigned update_reason_code;central_host_info host;central_update_report update_report;uint64_t update_seen;
 } client;
 typedef struct {
     uint64_t id,gen[2],renew,expires,reported[2];
@@ -57,6 +57,8 @@ typedef struct {
     int p2p_fd;uint64_t p2p_next,p2p_tick_at;
     p2p_pair pairs[P2P_MAX_PAIRS];
     native_task updates[16];unsigned update_count;
+    int update_dir,update_store_ok,update_repo;
+    uint64_t update_bulk_second;unsigned update_bulk_count;
 } server;
 typedef struct {server *s;client *c;} context;
 static volatile sig_atomic_t stopping,reloading;
@@ -318,9 +320,132 @@ static int native_blocked(const native_task *t){
     return t->job.id[0]&&strcmp(t->state,"succeeded")&&!t->reviewed;
 }
 static native_task *native_latest(server *s){return s->update_count?&s->updates[(s->update_count-1)%16]:NULL;}
+/* This private, local-only snapshot is versioned and atomically replaced.
+ * No task can be sent before its membership and authorization are durable. */
+typedef struct {char magic[8];unsigned count;native_task tasks[16];} native_snapshot;
+static int native_saved_task(const native_task *t){
+    if(!central_update_job_valid(&t->job)||!t->count||t->count>32||
+       t->count!=(unsigned)atoi(t->job.members)||
+       !memchr(t->state,0,sizeof(t->state))||!memchr(t->report_version,0,sizeof(t->report_version))||
+       (t->report_version[0]&&!update_version(t->report_version))||
+       (t->reviewed!=0&&t->reviewed!=1))return 0;
+    if(strcmp(t->state,"unknown")&&strcmp(t->state,"queued")&&strcmp(t->state,"downloading")&&
+       strcmp(t->state,"installing")&&strcmp(t->state,"confirming")&&!central_update_terminal(t->state))return 0;
+    for(unsigned i=0;i<t->count;i++){
+        if(!host_field(t->members[i],sizeof(t->members[i]),0)||!t->members[i][0])return 0;
+        for(unsigned j=0;j<i;j++)if(!strcmp(t->members[i],t->members[j]))return 0;
+    }
+    return 1;
+}
+static int native_persist(server *s){
+    if(!s->update_store_ok||s->update_dir<0)return 0;
+    native_snapshot snap={0};memcpy(snap.magic,"N2TASK01",8);snap.count=s->update_count;
+    memcpy(snap.tasks,s->updates,sizeof(snap.tasks));
+    char tmp[96];uint8_t rnd[8];
+    if(RAND_bytes(rnd,sizeof(rnd))!=1)goto fail;
+    snprintf(tmp,sizeof(tmp),".native-tasks-%ld-%016llx",(long)getpid(),(unsigned long long)p2p_get64(rnd));
+    int fd=openat(s->update_dir,tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(fd<0)goto fail;
+    size_t used=0;while(used<sizeof(snap)){
+        ssize_t n=write(fd,(char*)&snap+used,sizeof(snap)-used);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)break;
+        used+=(size_t)n;
+    }
+    int ok=used==sizeof(snap)&&!fsync(fd);if(close(fd))ok=0;
+    if(ok)ok=!renameat(s->update_dir,tmp,s->update_dir,"native-tasks.v1");
+    if(ok)ok=!fsync(s->update_dir);
+    if(!ok){(void)unlinkat(s->update_dir,tmp,0);goto fail;}
+    return 1;
+fail:
+    s->update_store_ok=0;fprintf(stderr,"native upgrade store unavailable; dispatch disabled; relay continues\n");return 0;
+}
+static int native_load(server *s,const char *path){
+    s->update_dir=history_dir(path,0);
+    if(s->update_dir<0)return 0;
+    int fd=openat(s->update_dir,"native-tasks.v1",O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if(fd<0){if(errno==ENOENT){s->update_store_ok=1;return native_persist(s);}return 0;}
+    struct stat st;native_snapshot snap={0};size_t used=0;
+    int ok=!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_uid==geteuid()&&st.st_nlink==1&&!(st.st_mode&077)&&st.st_size==(off_t)sizeof(snap);
+    while(ok&&used<sizeof(snap)){
+        ssize_t n=read(fd,(char*)&snap+used,sizeof(snap)-used);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0){ok=0;break;}
+        used+=(size_t)n;
+    }
+    close(fd);
+    if(!ok||memcmp(snap.magic,"N2TASK01",8)||snap.count>UINT_MAX-16)return 0;
+    unsigned count=snap.count<16?snap.count:16;
+    for(unsigned i=0;i<count;i++)if(!native_saved_task(&snap.tasks[(snap.count-count+i)%16]))return 0;
+    s->update_count=snap.count;memcpy(s->updates,snap.tasks,sizeof(s->updates));s->update_store_ok=1;
+    native_task *t=native_latest(s);
+    /* Never replay an ambiguous queued/active task after restart. Accept
+     * authenticated matching reports for reconciliation, or operator review. */
+    if(t&&!central_update_terminal(t->state)&&!t->reviewed){
+        strcpy(t->state,"unknown");t->created=now_sec();t->sent=0;
+        return native_persist(s);
+    }
+    return 1;
+}
+#define NATIVE_REPO_DEFAULT "/var/lib/n2n-central/native-releases"
+/* Repository and each child are service-owned, immutable by group/world.
+ * All names are derived from a scheduled job, never supplied by the peer. */
+static int native_repo_dir(int parent,const char *name){
+    int fd=openat(parent,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    struct stat st;if(fd<0)return -1;
+    if(fstat(fd,&st)||st.st_uid!=geteuid()||(st.st_mode&022)){close(fd);return -1;}return fd;
+}
+static const char *native_platform(const central_host_info *h){
+    if(!strcmp(h->distribution,"debian")&&!strcmp(h->kind,"deb")){
+        if(!strcmp(h->release,"11"))return "debian-11-amd64-deb";
+        if(!strcmp(h->release,"12"))return "debian-12-amd64-deb";
+    }
+    if(!strcmp(h->distribution,"centos")&&!strcmp(h->release,"7")&&!strcmp(h->kind,"rpm"))return "centos-7-amd64-rpm";
+    return NULL;
+}
+static int native_open_file(server *s,const central_update_job *j,const central_host_info *h,unsigned index,uint32_t *size){
+    const char *names[]={"package.pkg","package.manifest","package.sig"},*platform=native_platform(h);
+    if(s->update_repo<0||!platform||!central_update_job_valid(j)||index>=UPDATE_FILE_COUNT)return -1;
+    int p=native_repo_dir(s->update_repo,platform);if(p<0)return -1;
+    int v=native_repo_dir(p,index<3?j->from:j->target);close(p);if(v<0)return -1;
+    int fd=openat(v,names[index%3],O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);close(v);
+    if(fd<0)return -1;
+    struct stat st;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_uid!=geteuid()||st.st_nlink!=1||(st.st_mode&022)||st.st_size<=0||st.st_size>update_file_limit(index)){close(fd);return -1;}
+    *size=(uint32_t)st.st_size;return fd;
+}
+static int native_available(server *s,const central_update_job *j,const central_host_info *h){
+    for(unsigned i=0;i<UPDATE_FILE_COUNT;i++){uint32_t size;int fd=native_open_file(s,j,h,i,&size);if(fd<0)return 0;close(fd);}return 1;
+}
+static int native_tunnel_job(const central_update_job *j){
+    return atoi(j->from+strlen("v3.0-central.3-dev."))>=8;
+}
+static void native_chunk(server *s,client *c,const uint8_t *req){
+    native_task *t=native_latest(s);
+    if(!s->update_store_ok||!t||!c->update_tunnel||!native_tunnel_job(&t->job)||
+       strcmp(t->job.id,(const char*)req)||!native_member(t,c)||strcmp(c->host.boot,t->job.boot)||
+       strcmp(c->version,t->job.from)||t->reviewed||(!strcmp(t->state,"unknown"))||
+       (strcmp(t->state,"queued")&&strcmp(t->state,"downloading"))||
+       (long long)time(NULL)>atoll(t->job.expires)||c->queue.bn>=CENTRAL_BULK_SLOTS||
+       c->queue.dn||!update_request_valid(req))return;
+    uint64_t now=now_sec();
+    if(s->update_bulk_second!=now){s->update_bulk_second=now;s->update_bulk_count=0;}
+    if(s->update_bulk_count>=256)return; /* 256 KiB/s global, relay priority. */
+    uint32_t total,offset=update_u32(req+34);
+    int fd=native_open_file(s,&t->job,&c->host,req[33],&total);
+    if(fd<0)return;
+    if(offset>=total){close(fd);return;}
+    uint8_t payload[UPDATE_CHUNK_HEADER+UPDATE_CHUNK],wire[CENTRAL_WIRE_MAX];
+    size_t len=total-offset<UPDATE_CHUNK?total-offset:UPDATE_CHUNK;
+    ssize_t got=pread(fd,payload+UPDATE_CHUNK_HEADER,len,offset);close(fd);
+    if(got!=(ssize_t)len)return;
+    memcpy(payload,req,UPDATE_REQ_SIZE);update_put32(payload+38,total);
+    size_t n=central_wire_encode(CENTRAL_MSG_UPDATE_CHUNK,payload,len+UPDATE_CHUNK_HEADER,wire,sizeof(wire));
+    if(n&&tx_push(&c->queue,wire,n,NULL))s->update_bulk_count++;
+}
 static int native_schedule(server *s,const char *host,const char *installation,const char *target,char result[128]){
     native_task *prior=native_latest(s),t={0};central_host_info first={0};
-    if(prior&&native_blocked(prior))return 0;
+    if(!s->update_store_ok||s->update_count>=UINT_MAX-16||(prior&&native_blocked(prior)))return 0;
     if(!update_id(host)||!update_id(installation)||!update_version(target)||atoi(target+strlen("v3.0-central.3-dev."))<7)return 0;
     for(size_t i=0;i<s->cfg->authz->edge_count;i++){
         central_edge_auth *edge=&s->cfg->authz->edges[i];
@@ -337,28 +462,30 @@ static int native_schedule(server *s,const char *host,const char *installation,c
              (!strcmp(h->distribution,"centos")&&!strcmp(h->release,"7")&&!strcmp(h->kind,"rpm"))))return 0;
         if(!t.count){first=*h;strcpy(t.job.boot,h->boot);strcpy(t.job.from,c->version);}
         if(strcmp(first.distribution,h->distribution)||strcmp(first.release,h->release)||strcmp(first.kind,h->kind))return 0;
-        if(strcmp(t.job.boot,h->boot)||strcmp(t.job.from,c->version)||!strcmp(c->version,target))return 0;
+        if((atoi(c->version+strlen("v3.0-central.3-dev."))>=8&&!c->update_tunnel)||strcmp(t.job.boot,h->boot)||strcmp(t.job.from,c->version)||atoi(target+strlen("v3.0-central.3-dev."))<=atoi(c->version+strlen("v3.0-central.3-dev.")))return 0;
         strcpy(t.members[t.count++],edge->id);
     }
     if(!t.count)return 0;
     uint8_t random[16];if(RAND_bytes(random,sizeof(random))!=1)return 0;
     for(unsigned i=0;i<16;i++)snprintf(t.job.id+2*i,3,"%02x",random[i]);
     strcpy(t.job.host,host);strcpy(t.job.installation,installation);strcpy(t.job.target,target);
-    snprintf(t.job.expires,sizeof(t.job.expires),"%llu",(unsigned long long)time(NULL)+900);
+    snprintf(t.job.expires,sizeof(t.job.expires),"%llu",(unsigned long long)time(NULL)+(native_tunnel_job(&t.job)?UPDATE_TUNNEL_EXPIRY:900));
     snprintf(t.job.members,sizeof(t.job.members),"%u",t.count);
-    if(!central_update_job_valid(&t.job))return 0;
+    if(!central_update_job_valid(&t.job)||(native_tunnel_job(&t.job)&&!native_available(s,&t.job,&first)))return 0;
     strcpy(t.state,"queued");t.created=now_sec();s->updates[s->update_count++%16]=t;
+    if(!native_persist(s))return 0;
     snprintf(result,128,"OK job=%s members=%u",t.job.id,t.count);return 1;
 }
 static void native_tick(server *s){
-    native_task *t=native_latest(s);if(!t||central_update_terminal(t->state)||!strcmp(t->state,"unknown"))return;
-    if(now_sec()-t->created>2400){strcpy(t->state,"unknown");return;}
-    if(strcmp(t->state,"queued"))return;
-    if((long long)time(NULL)>atoll(t->job.expires)){strcpy(t->state,"unknown");return;}
+    native_task *t=native_latest(s);if(!s->update_store_ok||!t||central_update_terminal(t->state)||!strcmp(t->state,"unknown"))return;
+    if(now_sec()-t->created>(native_tunnel_job(&t->job)?UPDATE_TUNNEL_EXPIRY+2400:2400)){strcpy(t->state,"unknown");(void)native_persist(s);return;}
+    if(strcmp(t->state,"queued")&&(!native_tunnel_job(&t->job)||strcmp(t->state,"downloading")))return;
+    if((long long)time(NULL)>atoll(t->job.expires)){strcpy(t->state,"unknown");(void)native_persist(s);return;}
     if(t->sent&&now_sec()-t->sent<5)return;
     for(size_t i=0;i<MAX_CLIENTS;i++){
         client *c=&s->clients[i];
-        if(c->fd<0||!c->generation||c->dead||!c->update_capable||!c->update_seen||now_sec()-c->update_seen>20||!native_member(t,c)||strcmp(c->host.boot,t->job.boot)||strcmp(c->version,t->job.from))continue;
+        if(c->fd<0||!c->generation||c->dead||!c->update_capable||!c->update_seen||now_sec()-c->update_seen>20||!native_member(t,c)||strcmp(c->host.boot,t->job.boot)||strcmp(c->version,t->job.from)||
+           (native_tunnel_job(&t->job)&&!c->update_tunnel))continue;
         uint8_t wire[CENTRAL_WIRE_MAX];size_t n=central_wire_encode(CENTRAL_MSG_UPDATE_JOB,(const uint8_t *)&t->job,sizeof(t->job),wire,sizeof(wire));
         if(n&&c->queue.cn<CENTRAL_CONTROL_SLOTS&&enqueue(s,c,wire,n,NULL))t->sent=now_sec();
         break;
@@ -368,6 +495,9 @@ static void native_report(server *s,client *c,const central_update_report *r){
     c->update_report=*r;c->update_seen=now_sec();
     native_task *t=native_latest(s);
     if(!t||strcmp(t->job.id,r->id)||!native_member(t,c)||central_update_terminal(t->state)||t->reviewed)return;
+    if(!strcmp(t->state,"unknown")&&!central_update_terminal(r->state))return;
+    if((!strcmp(t->state,"installing")||!strcmp(t->state,"confirming"))&&
+       (!strcmp(r->state,"queued")||!strcmp(r->state,"downloading")))return;
     if(!strcmp(r->state,"succeeded")){
         if(strcmp(r->version,t->job.target))return;
         for(unsigned i=0;i<t->count;i++){
@@ -375,12 +505,15 @@ static void native_report(server *s,client *c,const central_update_report *r){
                 client *p=&s->clients[k];
                 if(p->fd>=0&&p->generation&&!p->dead&&!strcmp(p->edge_id,t->members[i])&&native_member(t,p)&&!strcmp(p->version,t->job.target)){found=1;break;}
             }
-            if(!found){strcpy(t->state,"confirming");return;}
+            if(!found){if(strcmp(t->state,"confirming")){strcpy(t->state,"confirming");(void)native_persist(s);}return;}
         }
     }
     if(!strcmp(r->state,"rolled-back")&&strcmp(r->version,t->job.from))return;
     if(!strcmp(r->state,"queued")&&strcmp(t->state,"queued"))return;
-    strcpy(t->state,r->state);strcpy(t->report_version,r->version);
+    if(strcmp(t->state,r->state)||strcmp(t->report_version,r->version)){
+        strcpy(t->state,r->state);memset(t->report_version,0,sizeof(t->report_version));strcpy(t->report_version,r->version);
+        (void)native_persist(s);
+    }
 }
 static int receive(void *arg,const central_message *m) {
     context *x=arg;server *s=x->s;client *c=x->c;
@@ -436,8 +569,12 @@ static int receive(void *arg,const central_message *m) {
     }
     if(m->type==CENTRAL_MSG_PING) {
         if(!memcmp(m->payload,host_cap,8))c->host_capable=1;
-        if(c->host_capable&&!memcmp(m->payload,update_cap,8)){c->update_capable=1;c->update_seen=now_sec();}
-        n=central_wire_encode(CENTRAL_MSG_PONG,!memcmp(m->payload,host_cap,8)?host_ack:c->update_capable&&!memcmp(m->payload,update_cap,8)?update_ack:m->payload,m->length,buf,sizeof(buf));
+        if(c->host_capable&&!memcmp(m->payload,update_tunnel_cap,8)){c->update_capable=1;c->update_tunnel=1;c->update_seen=now_sec();c->update_reason_code=0;}
+        if(c->host_capable&&!memcmp(m->payload,update_cap,8)){c->update_capable=1;c->update_seen=now_sec();c->update_reason_code=0;}
+        if(c->host_capable&&!memcmp(m->payload,UPDATE_DIAG_PREFIX,7)&&m->payload[7]>0&&m->payload[7]<=8){
+            c->update_capable=0;c->update_tunnel=0;c->update_seen=now_sec();c->update_reason_code=m->payload[7];
+        }
+        n=central_wire_encode(CENTRAL_MSG_PONG,!memcmp(m->payload,host_cap,8)?host_ack:c->update_tunnel&&!memcmp(m->payload,update_tunnel_cap,8)?update_tunnel_ack:c->update_capable&&!memcmp(m->payload,update_cap,8)?update_ack:m->payload,m->length,buf,sizeof(buf));
         (void)enqueue(s,c,buf,n,NULL);
         if(!memcmp(m->payload,p2p_cap3,8))p2p_hello(s,c,2);
         else if(!memcmp(m->payload,p2p_cap2,8))p2p_hello(s,c,1);
@@ -449,6 +586,7 @@ static int receive(void *arg,const central_message *m) {
         return 1;
     }
     if(m->type==CENTRAL_MSG_HOST_INFO&&c->host_capable){memcpy(&c->host,m->payload,sizeof(c->host));observation *o=observe(s,c->edge_id);if(o)o->host=c->host;return 1;}
+    if(m->type==CENTRAL_MSG_UPDATE_REQUEST){native_chunk(s,c,m->payload);return 1;}
     if(m->type==CENTRAL_MSG_UPDATE_REPORT&&c->update_capable){central_update_report r;memcpy(&r,m->payload,sizeof(r));native_report(s,c,&r);return 1;}
     if(m->type==CENTRAL_MSG_P2P_HOSTS&&c->p2p_v3&&p2p_eligible(s,c)){
         uint64_t now=now_sec();
@@ -466,7 +604,7 @@ static int receive(void *arg,const central_message *m) {
             for(unsigned k=0;k<2;k++)if(s->pairs[j].gen[k]==c->generation){
                 s->pairs[j].reported[k]=m->payload[8]==1?now_sec():0;
                 if(c->p2p_v2&&m->length>=41){
-                    s->pairs[j].path_kind[k]=m->length==42&&c->p2p_v3&&m->payload[41]<=2?m->payload[41]:0;
+                    s->pairs[j].path_kind[k]=m->length==42&&c->p2p_v3&&m->payload[41]<=3?m->payload[41]:0;
                     for(size_t z=0;z<4;z++)s->pairs[j].metrics[k][z]=p2p_get64(m->payload+9+8*z);
                     s->pairs[j].metrics_known[k]=1;
                 }
@@ -698,8 +836,8 @@ static void management(server *s,int fd) {
         else APP("%s\n",result);
     }else if(!strncmp(cmd,"native-review ",14)){
         native_task *t=native_latest(s);
-        if(!t||strcmp(t->job.id,cmd+14)||(!central_update_terminal(t->state)&&strcmp(t->state,"unknown")))APP("ERROR task not reviewable\n");
-        else {t->reviewed=1;APP("OK\n");}
+        if(!s->update_store_ok||!t||strcmp(t->job.id,cmd+14)||(!central_update_terminal(t->state)&&strcmp(t->state,"unknown")))APP("ERROR task not reviewable\n");
+        else {t->reviewed=1;if(native_persist(s))APP("OK\n");else APP("ERROR native task storage unavailable\n");}
     }else if(!strcmp(cmd,"config-revision")){
         for(size_t h=0;h<32;h++)APP("%02x",s->cfg->authz_digest[h]);
         APP("\n");
@@ -761,8 +899,8 @@ static void management(server *s,int fd) {
             if(single&&strcmp(cmd+10,e->id))continue;
             snprintf(ip,sizeof(ip),"%u.%u.%u.%u",b->ip[0],b->ip[1],b->ip[2],b->ip[3]);
             snprintf(ep,sizeof(ep),"%s:%u",remote,port);
-            if(json)APP("%s{\"edge\":\"%s\",\"community\":\"%s\",\"virtual_ip\":\"%s\",\"remote_ip\":\"%s\",\"remote_port\":%u,\"state\":\"%s\",\"transport\":\"%s\",\"connected_seconds\":%llu,\"reconnects_since_start\":%llu,\"transport_switches_since_start\":%llu,\"last_disconnect_reason\":\"%s\",\"rtt\":null,\"loss\":null,\"version\":\"%s\",\"health_policy\":\"%s\",\"maintenance_until\":%llu,\"platform\":\"%s\",\"host_id\":\"%s\",\"installation_id\":\"%s\",\"boot_id\":\"%s\",\"distribution\":\"%s\",\"distribution_version\":\"%s\",\"install_kind\":\"%s\",\"native_upgrade\":%s,\"native_job\":\"%s\",\"native_state\":\"%s\"}",
-                printed?",":"",e->id,e->community_name,ip,remote,port,state,proto,age,rec,sw,reason,ver,hp,(unsigned long long)e->maintenance_until,platform,hi->host,hi->installation,hi->boot,hi->distribution,hi->release,hi->kind,c&&c->update_capable&&c->update_seen&&now_sec()-c->update_seen<=20?"true":"false",c?c->update_report.id:"",c?c->update_report.state:"");
+            if(json)APP("%s{\"edge\":\"%s\",\"community\":\"%s\",\"virtual_ip\":\"%s\",\"remote_ip\":\"%s\",\"remote_port\":%u,\"state\":\"%s\",\"transport\":\"%s\",\"connected_seconds\":%llu,\"reconnects_since_start\":%llu,\"transport_switches_since_start\":%llu,\"last_disconnect_reason\":\"%s\",\"rtt\":null,\"loss\":null,\"version\":\"%s\",\"health_policy\":\"%s\",\"maintenance_until\":%llu,\"platform\":\"%s\",\"host_id\":\"%s\",\"installation_id\":\"%s\",\"boot_id\":\"%s\",\"distribution\":\"%s\",\"distribution_version\":\"%s\",\"install_kind\":\"%s\",\"native_upgrade\":%s,\"native_reason\":\"%s\",\"native_job\":\"%s\",\"native_state\":\"%s\"}",
+                printed?",":"",e->id,e->community_name,ip,remote,port,state,proto,age,rec,sw,reason,ver,hp,(unsigned long long)e->maintenance_until,platform,hi->host,hi->installation,hi->boot,hi->distribution,hi->release,hi->kind,s->update_store_ok&&c&&c->update_capable&&(!c->update_tunnel||s->update_repo>=0)&&c->update_seen&&now_sec()-c->update_seen<=20?"true":"false",!s->update_store_ok?"central-storage-unavailable":c&&c->update_tunnel&&s->update_repo<0?"central-repository-unavailable":c&&c->update_seen&&now_sec()-c->update_seen<=20?update_reason(c->update_reason_code):"not-negotiated",c?c->update_report.id:"",c?c->update_report.state:"");
             else if(csv)APP("%s,%s,%s,%s,%u,%s,%s,%llu,%llu,%llu,%s,%s,%s,%llu\n",e->id,e->community_name,ip,remote,port,state,proto,age,rec,sw,reason,ver,hp,(unsigned long long)e->maintenance_until);
             else APP("%-*s %-*s %-15s %-21s %-9s %-5s %12llu %12llu %12llu %-24s %-24s %s\n",iw,e->id,cw,e->community_name,ip,ep,state,proto,age,rec,sw,reason,ver,hp);
             if(single) {
@@ -817,7 +955,7 @@ static void management(server *s,int fd) {
             if(json)APP("%s{\"edge_a\":\"%s\",\"edge_b\":\"%s\",\"community\":\"%s\",\"path\":\"%s\",\"lease_seconds\":%llu,\"pair_id\":%llu,\"metrics_source\":\"edge_self_report\"",printed?",":"",c[0]->edge_id,c[1]->edge_id,c[0]->community,ready?"DIRECT_READY":"RELAY_FALLBACK",lease,(unsigned long long)p->id);
             else APP("%s %s %s %s udp %llu",c[0]->edge_id,c[1]->edge_id,c[0]->community,ready?"DIRECT_READY":"RELAY_FALLBACK",lease);
             if(json){
-                const char *kind[3]={"UNKNOWN","LAN_DIRECT","OBSERVED_DIRECT"};
+                const char *kind[4]={"UNKNOWN","LAN_DIRECT","OBSERVED_DIRECT","PRIVATE_ROUTED_DIRECT"};
                 APP(",\"a_candidate_type\":\"%s\",\"b_candidate_type\":\"%s\"",ready?kind[p->path_kind[0]]:"UNKNOWN",ready?kind[p->path_kind[1]]:"UNKNOWN");
             }
             if(json||wide)for(unsigned k=0;k<2;k++){
@@ -956,7 +1094,7 @@ send_output:
 #undef APP
 }
 int main(int argc,char **argv) {
-    const char *path=NULL,*sock=CENTRAL_SOCKET,*reason,*history=NULL,*check_edges=NULL;
+    const char *path=NULL,*sock=CENTRAL_SOCKET,*reason,*history=NULL,*check_edges=NULL,*update_path=NULL,*repo_path=NATIVE_REPO_DEFAULT;
     int check=0;
     int lfd=-1,ufd=-1,mfd=-1,ctl=-1,rc=1;size_t i,line;uint64_t ctl_start=0;
     server *s;
@@ -968,6 +1106,8 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[j],"--check-config"))check=1;
         else if(!strcmp(argv[j],"--check-edges")&&j+1<argc){check=1;check_edges=argv[++j];}
         else if(!strcmp(argv[j],"--socket")&&j+1<argc)sock=argv[++j];
+        else if(!strcmp(argv[j],"--native-repository")&&j+1<argc)repo_path=argv[++j];
+        else if(!strcmp(argv[j],"--native-state-dir")&&j+1<argc)update_path=argv[++j];
         else if(!strcmp(argv[j],"--history-dir")&&j+1<argc)history=argv[++j];
         else {path=NULL;break;}
     }
@@ -979,7 +1119,7 @@ int main(int argc,char **argv) {
     }
     s=calloc(1,sizeof(*s));if(!s)return 1;
     for(i=0;i<MAX_CLIENTS;i++)s->clients[i].fd=-1;
-    s->p2p_fd=-1;s->path=path;s->start=now_sec();s->reload_ok=1;s->history_fd=-1;
+    s->p2p_fd=-1;s->path=path;s->start=now_sec();s->reload_ok=1;s->history_fd=-1;s->update_dir=-1;s->update_repo=-1;
     s->cfg=central_server_load(path,&line,&reason);
     if(!s->cfg){fprintf(stderr,"startup rejected: %s (line %zu)\n",reason,line);goto done;}
     if(!central_sessions_init(&s->sessions,s->cfg->authz))goto done;
@@ -988,6 +1128,9 @@ int main(int argc,char **argv) {
     s->history_enabled=history!=NULL;
     if(history)s->history_fd=history_start(history,s->cfg->config.history_days,&s->history_child);
     if(history&&s->history_fd<0)fprintf(stderr,"history unavailable; relay continues\n");
+    if(!update_path&&!strcmp(sock,CENTRAL_SOCKET))update_path=CENTRAL_HISTORY;
+    if(update_path&&!native_load(s,update_path))fprintf(stderr,"native task store not ready; upgrades disabled\n");
+    s->update_repo=native_repo_dir(AT_FDCWD,repo_path);
     if(s->cfg->config.allow_tcp){lfd=listener(&s->cfg->config);if(lfd<0){perror("TCP listener");goto done;}}
     if(s->cfg->config.allow_udp) {
         if(RAND_bytes(cookie_key,sizeof(cookie_key))!=1)goto done;
@@ -1055,6 +1198,8 @@ done:
     OPENSSL_cleanse(cookie_key,sizeof(cookie_key));
     for(i=0;i<MAX_CLIENTS;i++){s->clients[i].reason="server_shutdown";close_client(s,&s->clients[i]);}
     history_stop(s->history_fd,s->history_child);
+    if(s->update_dir>=0)close(s->update_dir);
+    if(s->update_repo>=0)close(s->update_repo);
     central_server_candidate_free(s->cfg);free(s);return rc;
 }
 

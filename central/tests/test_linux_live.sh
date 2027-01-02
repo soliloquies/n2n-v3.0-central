@@ -33,7 +33,17 @@ if "$server" --config "$d/server.conf" --check-edges "$d/invalid"; then
     echo "invalid candidate accepted" >&2; exit 1
 fi
 "$server" --config "$d/server.conf" --check-config
-(ulimit -n 1024; exec "$server" --config "$d/server.conf" --socket "$d/control.sock" --history-dir "$d/history") &
+# Test transfer authorization and wire framing only: these tiny fixture files
+# are not installable or signed and never reach a native worker.
+for v in 8 9; do
+    repo="$d/repository/debian-12-amd64-deb/v3.0-central.3-dev.$v"
+    mkdir -p "$repo"
+    printf 'tunnel-fixture-v%s' "$v" > "$repo/package.pkg"
+    printf 'fixture-only' > "$repo/package.manifest"
+    printf 'fixture-only' > "$repo/package.sig"
+done
+mkdir -m 700 "$d/tasks"
+(ulimit -n 1024; exec "$server" --config "$d/server.conf" --socket "$d/control.sock" --history-dir "$d/history" --native-state-dir "$d/tasks" --native-repository "$d/repository") &
 pid=$!
 for i in 1 2 3 4 5; do
     if "$ctl" --socket "$d/control.sock" status; then break; fi

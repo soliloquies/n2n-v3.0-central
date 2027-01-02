@@ -78,7 +78,8 @@ static long up_pid(const char *unit){
 static int up_process_path(long pid,const char *expected){
     char path[64],exe[PATH_MAX]={0};snprintf(path,sizeof(path),"/proc/%ld/exe",pid);
     ssize_t n=readlink(path,exe,sizeof(exe)-1);
-    return n>0&&n<(ssize_t)sizeof(exe)-1&&!strcmp(exe,expected);
+    return n>0&&n<(ssize_t)sizeof(exe)-1&&(!strcmp(exe,expected)||
+        (!strncmp(exe,expected,strlen(expected))&&!strcmp(exe+strlen(expected)," (deleted)")));
 }
 /* The official package contains Supernode too. Do not mutate a configured
  * Supernode host or an installation with unknown running Edge instances. */
@@ -118,17 +119,6 @@ static int up_journal_valid(const up_journal *j){
         for(unsigned k=0;k<i;k++)if(!strcmp(j->units[i],j->units[k]))return 0;
     }
     return 1;
-}
-static int up_base(char *base,size_t cap){
-    int fd=up_open(UP_POLICY);if(fd<0)return 0;
-    ssize_t n=read(fd,base,cap-1);char extra;int end=read(fd,&extra,1)==0;close(fd);
-    if(n<9||!end)return 0;
-    while(n>0&&(base[n-1]=='\n'||base[n-1]=='\r'||base[n-1]=='/'))n--;
-    base[n]=0;if(strncmp(base,"https://",8)||!base[8]||strstr(base,".."))return 0;
-    for(ssize_t i=8;i<n;i++){
-        char c=base[i];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c=='_'||c=='/'||c==':'))return 0;
-    }
-    return base[8]!='/';
 }
 static int up_download(const char *url,const char *path){
     const char *args[]={"/usr/bin/curl","--disable","--fail","--silent","--show-error","--proto","=https","--connect-timeout","15","--max-time","90","--max-filesize","67108864","--output",path,url,NULL};
@@ -210,6 +200,31 @@ static int up_fetch(const char *base,const char *platform,const char *version,co
     }
     return up_verify(path,version,platform,UP_KEY,1);
 }
+/* Transfer files were written by the same root-owned host installation.
+ * Move only the six fixed staged files into the protected transaction dir;
+ * signatures, exact package metadata and digests are verified afterwards. */
+static int up_import_staged(const central_update_job *j,const char *platform){
+    up_progress p={0};
+    if(!up_get_progress(&p)||p.file!=UPDATE_FILE_COUNT||memcmp(&p.job,j,sizeof(*j)))return 0;
+    const char *files[]={UP_OLD,UP_OLD ".manifest",UP_OLD ".sig",UP_NEW,UP_NEW ".manifest",UP_NEW ".sig"};
+    for(unsigned i=0;i<UPDATE_FILE_COUNT;i++){
+        char path[PATH_MAX];struct stat st;
+        if(!up_stage_path(path,sizeof(path),i))return 0;
+        int fd=up_open(path);if(fd<0)return 0;
+        int ok=!fstat(fd,&st)&&st.st_size>0&&st.st_size<=update_file_limit(i)&&!fsync(fd);close(fd);
+        if(!ok||rename(path,files[i]))return 0;
+    }
+    if(!up_syncdir(UP_INBOX)||!up_syncdir(UP_TXN))return 0;
+    return up_verify(UP_OLD,j->from,platform,UP_KEY,1)&&up_verify(UP_NEW,j->target,platform,UP_KEY,1);
+}
+static int up_binary_version(const char *version){
+    const char *args[]={UP_EDGE,"--version",NULL};char out[1024],expected[96];
+    if(!up_run(args,out,sizeof(out),10,0))return 0;
+    snprintf(expected,sizeof(expected),"Version: %s",version);
+    char *save=NULL;
+    for(char *line=strtok_r(out,"\n",&save);line;line=strtok_r(NULL,"\n",&save))if(!strcmp(line,expected))return 1;
+    return 0;
+}
 static int up_install(const char *p){
     if(!strcmp(local_host.kind,"deb")){
         const char *args[]={"/usr/bin/dpkg","--force-confold","-i",p,NULL};return up_run(args,NULL,0,180,0);
@@ -258,7 +273,9 @@ static void up_clean(void){
        has been removed. Never delete the only recovery binary mid-transaction. */
     if(unlink(UP_JOURNAL)&&errno!=ENOENT)return;
     if(!up_syncdir(UP_ROOT))return;
-    unlink(UP_PENDING);(void)up_syncdir(UP_INBOX);
+    unlink(UP_PENDING);unlink(UP_STAGE);unlink(UP_STAGE_RESULT);
+    for(unsigned i=0;i<UPDATE_FILE_COUNT;i++){char path[PATH_MAX];if(up_stage_path(path,sizeof(path),i))unlink(path);}
+    (void)up_syncdir(UP_INBOX);
     unlink(UP_OLD);unlink(UP_OLD ".manifest");unlink(UP_OLD ".sig");
     unlink(UP_NEW);unlink(UP_NEW ".manifest");unlink(UP_NEW ".sig");
     unlink(UP_RECOVERY);(void)up_syncdir(UP_ROOT);(void)up_syncdir(UP_TXN);
@@ -286,7 +303,7 @@ static int up_recovery_copy(void){
 }
 static int up_rollback(const up_journal *j,const char *platform){
     if(!up_verify(UP_OLD,j->job.from,platform,UP_KEY,1)||!up_stop(j)||!up_install(UP_OLD)||
-       !up_metadata(NULL,j->job.from,1)||!up_start(j)||!up_confirm(j,j->job.from)){
+       !up_metadata(NULL,j->job.from,1)||!up_binary_version(j->job.from)||!up_start(j)||!up_confirm(j,j->job.from)){
         up_status(&j->job,"recovery-required",j->job.from);unlink(UP_PENDING);(void)up_syncdir(UP_INBOX);return 1;
     }
     if(!up_status(&j->job,"rolled-back",j->job.from))return 1;
@@ -326,11 +343,15 @@ static int up_worker(void){
     central_update_report last={0};
     if(up_read(UP_RESULT,&last,sizeof(last))&&central_update_report_valid(&last)&&!strcmp(last.id,j.job.id)&&central_update_terminal(last.state)){up_clean();rc=0;goto done;}
     if(strcmp(j.job.host,local_host.host)||strcmp(j.job.installation,local_host.installation)||strcmp(j.job.boot,local_host.boot)||
-       strcmp(j.job.from,CENTRAL_VERSION)||atoll(j.job.expires)<(long long)time(NULL)||!up_base(base,sizeof(base))||
+       strcmp(j.job.from,CENTRAL_VERSION)||atoll(j.job.expires)<(long long)time(NULL)||
        !up_metadata(NULL,j.job.from,1)||!up_inventory(&j)){up_status(&j.job,"failed",CENTRAL_VERSION);up_clean();goto done;}
     up_status(&j.job,"downloading",j.job.from);
-    if(!up_fetch(base,platform,j.job.from,UP_OLD)||!up_fetch(base,platform,j.job.target,UP_NEW)||
-       atoll(j.job.expires)<(long long)time(NULL)||!up_inventory(&j)){
+    /* HTTPS is retained as a legacy, explicitly configured fallback only
+       when no tunnel staging record exists. Never fall back after an invalid
+       or incomplete tunnel transfer. */
+    int prepared=!access(UP_STAGE,F_OK)?up_import_staged(&j.job,platform):
+        up_base(base,sizeof(base))&&up_fetch(base,platform,j.job.from,UP_OLD)&&up_fetch(base,platform,j.job.target,UP_NEW);
+    if(!prepared||atoll(j.job.expires)<(long long)time(NULL)||!up_inventory(&j)){
         up_status(&j.job,"failed",j.job.from);up_clean();goto done;
     }
     /* Ensure rollback files and their directory are durable before writing
@@ -340,7 +361,14 @@ static int up_worker(void){
     for(unsigned i=0;i<6;i++){int fd=up_open(files[i]);if(fd<0){durable=0;break;}if(fsync(fd))durable=0;close(fd);}
     if(!durable||!up_syncdir(UP_TXN)||!up_config_backup()||!up_recovery_copy()||!up_write(UP_JOURNAL,&j,sizeof(j),1,1)){up_status(&j.job,"failed",j.job.from);unlink(UP_PENDING);(void)up_syncdir(UP_INBOX);goto done;}
     up_status(&j.job,"installing",j.job.from);
-    if(!up_stop(&j)||!up_install(UP_NEW)||!up_metadata(NULL,j.job.target,1)||!up_start(&j)){
+    /* Package scripts must not restart running Edge instances. Linux keeps
+       the existing executable mapping until stop; install and validate the
+       new on-disk binary before intentionally interrupting forwarding. */
+    long before[UP_UNITS];
+    for(unsigned i=0;i<j.count;i++)before[i]=up_pid(j.units[i]);
+    int installed=up_install(UP_NEW)&&up_metadata(NULL,j.job.target,1)&&up_binary_version(j.job.target);
+    for(unsigned i=0;i<j.count;i++)if(before[i]<=0||up_pid(j.units[i])!=before[i]||!up_process_path(before[i],UP_EDGE))installed=0;
+    if(!installed||!up_stop(&j)||!up_start(&j)){
         rc=up_rollback(&j,platform);goto done;
     }
     up_status(&j.job,"confirming",j.job.target);

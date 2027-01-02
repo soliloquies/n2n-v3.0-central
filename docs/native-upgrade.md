@@ -106,3 +106,48 @@ Inspect:
 - The local builder `central/build/local-native-candidate.sh` produces packages
   without GitHub Actions; it requires Docker, rpm/rpmbuild, dpkg-deb and
   the pinned upstream OpenSSL archive. It does not release assets.
+
+## dev.8 development candidate — tunnel-native delivery (not field accepted)
+
+This section supersedes the HTTPS setup and stop-before-install sequence above
+for dev.8 and newer. Those instructions remain only for the dev.7 legacy
+worker. Install dev.8 manually once on existing standalone Edge hosts without
+working dev.7 native upgrade capability.
+
+- Official packages embed the approved public key, install it if absent and
+  enable the existing native path/recovery units on standalone hosts.
+  Custom trust is preserved. No Edge GitHub access, HTTPS mirror, or
+  additional resident process is required.
+- Import the signed native repository bundle in WebUI as administrator, or
+  run native_import.py BUNDLE --repository REPO --key PUBLIC_KEY as the
+  repository owner. The default repository is /var/lib/n2n-central/native-releases
+  on the Supernode. Web and Supernode must share it (or both use the
+  corresponding explicit --native-repository). Imports verify signatures
+  and digests before immutable publication.
+- Current and target packages and both pairs of sidecars are sent over the
+  authenticated TCP/TLS or UDP/DTLS session. Requests are bound to authorized
+  job, host, installation, boot and Edge membership. Bulk is rate-limited,
+  lower priority than control and VPN data, with resumable chunk windows.
+- Only after both packages are durably staged and signatures, digests and
+  platform/package metadata validated does the worker back up configuration
+  and write its recovery journal. It installs the target without stopping
+  existing instances; checks installed version, binary version and original
+  processes before deliberately restarting existing units. If install,
+  startup or session/TAP checks fail, locally roll back to the old package.
+- Central tasks persist atomically; restart during a task produces unknown,
+  never automatic re-dispatch. A terminal result may reconcile it. Readiness
+  means local capability and authenticated session/TAP, not application
+  traffic. Preserve independent console access during field trials.
+
+Signing: protected GitHub Environment release, secret N2N_RELEASE_SIGNING_KEY,
+repository variables N2N_RELEASE_PUBLIC_KEY (PEM) and N2N_RELEASE_KEY_SHA256
+(SHA256 of DER public key). No mirror URL is needed. Signing validates the
+pinned key and historical dev.7 rollback asset digests after automated tests.
+Lab-only builds without official trust must not be published as signed release.
+
+Acceptance: chunk loss/ordering and authorization unit tests, live TLS/DTLS
+fixture, package lifecycle tests, disposable CentOS 7 VM multi-instance
+native upgrade and intentional target startup failure rollback. CI and actual
+supported host acceptance must be reported separately. Debian 11/12 actual
+in-place native upgrade and crash/power-loss recovery remain to be proven.
+Do not merge or publish before the agreed automated release gate succeeds.
